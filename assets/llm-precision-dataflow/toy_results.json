@@ -1,0 +1,1457 @@
+{
+  "scope": {
+    "architecture": "one layer, one attention head, dimension 2, vocabulary 3",
+    "omitted": [
+      "position encoding",
+      "MLP",
+      "residual",
+      "normalization",
+      "bias",
+      "EOS"
+    ],
+    "not_claimed": "This arithmetic toy is not a trained Chinese language model or an exact BF16 GPU execution.",
+    "reference_arithmetic": "Python binary64; decimal display is rounded separately",
+    "int4_note": "fixed illustrative scale 0.3, not an optimal or calibrated quantizer; includes the new token's K/V"
+  },
+  "initial_model": {
+    "embedding": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ],
+      [
+        1.0,
+        1.0
+      ]
+    ],
+    "Wq": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ]
+    ],
+    "Wk": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ]
+    ],
+    "Wv": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ]
+    ],
+    "Wout": [
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "training": {
+    "before": {
+      "positions": [
+        {
+          "Q": [
+            1.0,
+            0.0
+          ],
+          "K_cache": [
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "V_cache": [
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "attention_scores": [
+            0.7071067811865475
+          ],
+          "attention_probabilities": [
+            1.0
+          ],
+          "attention_output": [
+            1.0,
+            0.0
+          ],
+          "logits": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "token_probabilities": [
+            0.21194155761708544,
+            0.5761168847658291,
+            0.21194155761708544
+          ],
+          "selected_id": 1,
+          "selected_token": "爱"
+        },
+        {
+          "Q": [
+            0.0,
+            1.0
+          ],
+          "K_cache": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ],
+          "V_cache": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ],
+          "attention_scores": [
+            0.0,
+            0.7071067811865475
+          ],
+          "attention_probabilities": [
+            0.3302384506733431,
+            0.6697615493266569
+          ],
+          "attention_output": [
+            0.3302384506733431,
+            0.6697615493266569
+          ],
+          "logits": [
+            0.0,
+            0.3302384506733431,
+            0.6697615493266569
+          ],
+          "token_probabilities": [
+            0.23014582420889915,
+            0.320201849617843,
+            0.4496523261732579
+          ],
+          "selected_id": 2,
+          "selected_token": "猫"
+        }
+      ],
+      "target_ids": [
+        1,
+        2
+      ],
+      "losses": [
+        0.5514447139320511,
+        0.7992806033374117
+      ],
+      "mean_loss": 0.6753626586347314,
+      "per_position_gradients": [
+        0.0,
+        -0.3686017106905204
+      ],
+      "gradient": -0.1843008553452602
+    },
+    "learning_rate": 0.5,
+    "initial_w": 1.0,
+    "updated_w": 1.0921504276726302,
+    "finite_difference_gradient": -0.18430085529930196,
+    "after": {
+      "positions": [
+        {
+          "Q": [
+            1.0,
+            0.0
+          ],
+          "K_cache": [
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "V_cache": [
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "attention_scores": [
+            0.7071067811865475
+          ],
+          "attention_probabilities": [
+            1.0
+          ],
+          "attention_output": [
+            1.0,
+            0.0
+          ],
+          "logits": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "token_probabilities": [
+            0.21194155761708544,
+            0.5761168847658291,
+            0.21194155761708544
+          ],
+          "selected_id": 1,
+          "selected_token": "爱"
+        },
+        {
+          "Q": [
+            0.0,
+            1.0
+          ],
+          "K_cache": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ],
+          "V_cache": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ],
+          "attention_scores": [
+            0.0,
+            0.7071067811865475
+          ],
+          "attention_probabilities": [
+            0.3302384506733431,
+            0.6697615493266569
+          ],
+          "attention_output": [
+            0.3302384506733431,
+            0.6697615493266569
+          ],
+          "logits": [
+            0.0,
+            0.3302384506733431,
+            0.7314803625357917
+          ],
+          "token_probabilities": [
+            0.22374094595977195,
+            0.3112907435006792,
+            0.46496831053954873
+          ],
+          "selected_id": 2,
+          "selected_token": "猫"
+        }
+      ],
+      "target_ids": [
+        1,
+        2
+      ],
+      "losses": [
+        0.5514447139320511,
+        0.7657860250943697
+      ],
+      "mean_loss": 0.6586153695132104,
+      "per_position_gradients": [
+        0.0,
+        -0.35834365327189055
+      ],
+      "gradient": -0.17917182663594527
+    }
+  },
+  "checkpoint": {
+    "purpose": "Teaching JSON checkpoint; not a production model format",
+    "arithmetic": "Python binary64 reference; no GPU rounding simulation",
+    "vocabulary": [
+      "我",
+      "爱",
+      "猫"
+    ],
+    "trainable_parameter": "Wout[1][2]",
+    "frozen_parameters": "all other values",
+    "model": {
+      "embedding": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "Wq": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wk": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wv": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wout": [
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0921504276726302
+        ]
+      ]
+    }
+  },
+  "reference_without_BF16_weight_export": {
+    "note": "Secondary comparison only: this branch keeps the unrounded trained weight. The article's inference mainline is deployed_bf16 below.",
+    "prefill": {
+      "Q": [
+        0.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.0,
+        0.7071067811865475
+      ],
+      "attention_probabilities": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "attention_output": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "logits": [
+        0.0,
+        0.3302384506733431,
+        0.7314803625357917
+      ],
+      "token_probabilities": [
+        0.22374094595977195,
+        0.3112907435006792,
+        0.46496831053954873
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "decode": {
+      "Q": [
+        1.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.7071067811865475,
+        0.7071067811865475,
+        1.414213562373095
+      ],
+      "attention_probabilities": [
+        0.2482550782577231,
+        0.2482550782577231,
+        0.5034898434845538
+      ],
+      "attention_output": [
+        0.7517449217422769,
+        0.7517449217422769
+      ],
+      "logits": [
+        0.0,
+        0.7517449217422769,
+        0.8210185377815556
+      ],
+      "token_probabilities": [
+        0.18540798906451617,
+        0.3931942108156975,
+        0.4213978001197863
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "generated_ids": [
+      2,
+      2
+    ],
+    "generated_tokens": [
+      "猫",
+      "猫"
+    ],
+    "int4": {
+      "K": {
+        "scale": 0.3,
+        "zero_point": 0,
+        "codes": [
+          [
+            3,
+            0
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "packed_uint8": [
+          3,
+          48,
+          51
+        ],
+        "packed_hex": [
+          "0x03",
+          "0x30",
+          "0x33"
+        ],
+        "unpacked_codes": [
+          [
+            3,
+            0
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "reconstructed": [
+          [
+            0.8999999999999999,
+            0.0
+          ],
+          [
+            0.0,
+            0.8999999999999999
+          ],
+          [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        ],
+        "packed_round_trip_verified": true
+      },
+      "V": {
+        "scale": 0.3,
+        "zero_point": 0,
+        "codes": [
+          [
+            3,
+            0
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "packed_uint8": [
+          3,
+          48,
+          51
+        ],
+        "packed_hex": [
+          "0x03",
+          "0x30",
+          "0x33"
+        ],
+        "unpacked_codes": [
+          [
+            3,
+            0
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "reconstructed": [
+          [
+            0.8999999999999999,
+            0.0
+          ],
+          [
+            0.0,
+            0.8999999999999999
+          ],
+          [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        ],
+        "packed_round_trip_verified": true
+      },
+      "V_only_attention": {
+        "Q": [
+          1.0,
+          1.0
+        ],
+        "K_cache": [
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            1.0
+          ]
+        ],
+        "V_cache": [
+          [
+            0.8999999999999999,
+            0.0
+          ],
+          [
+            0.0,
+            0.8999999999999999
+          ],
+          [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        ],
+        "attention_scores": [
+          0.7071067811865475,
+          0.7071067811865475,
+          1.414213562373095
+        ],
+        "attention_probabilities": [
+          0.2482550782577231,
+          0.2482550782577231,
+          0.5034898434845538
+        ],
+        "attention_output": [
+          0.6765704295680492,
+          0.6765704295680492
+        ],
+        "logits": [
+          0.0,
+          0.6765704295680492,
+          0.7389166840034
+        ],
+        "token_probabilities": [
+          0.19759776609624077,
+          0.3886984731034059,
+          0.4137037608003534
+        ],
+        "selected_id": 2,
+        "selected_token": "猫"
+      },
+      "KV_attention": {
+        "Q": [
+          1.0,
+          1.0
+        ],
+        "K_cache": [
+          [
+            0.8999999999999999,
+            0.0
+          ],
+          [
+            0.0,
+            0.8999999999999999
+          ],
+          [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        ],
+        "V_cache": [
+          [
+            0.8999999999999999,
+            0.0
+          ],
+          [
+            0.0,
+            0.8999999999999999
+          ],
+          [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        ],
+        "attention_scores": [
+          0.6363961030678926,
+          0.6363961030678926,
+          1.2727922061357853
+        ],
+        "attention_probabilities": [
+          0.25709198136895633,
+          0.25709198136895633,
+          0.4858160372620874
+        ],
+        "attention_output": [
+          0.6686172167679393,
+          0.6686172167679393
+        ],
+        "logits": [
+          0.0,
+          0.6686172167679393,
+          0.7302305792423885
+        ],
+        "token_probabilities": [
+          0.19892200050755218,
+          0.38820362451365853,
+          0.4128743749787893
+        ],
+        "selected_id": 2,
+        "selected_token": "猫"
+      }
+    }
+  },
+  "cache_storage_example": {
+    "BF16_prefill_payload_bytes": 16,
+    "BF16_decode_payload_bytes": 24,
+    "INT4_decode_payload_bytes": 6,
+    "two_FP32_global_scales_bytes": 8,
+    "INT4_payload_plus_two_FP32_scales_bytes": 14,
+    "note": "No alignment, layout, allocation, or runtime overhead is included. Tiny groups make metadata proportionally large."
+  },
+  "BF16_weight_export": {
+    "parameter": "Wout[1][2]",
+    "before_rounding": 1.0921504276726302,
+    "BF16": {
+      "value": 1.09375,
+      "hex": "0x3f8c"
+    },
+    "weight_rounding_error": 0.001599572327369847,
+    "prefill": {
+      "Q": [
+        0.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.0,
+        0.7071067811865475
+      ],
+      "attention_probabilities": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "attention_output": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "logits": [
+        0.0,
+        0.3302384506733431,
+        0.732551694576031
+      ],
+      "token_probabilities": [
+        0.2236294884908445,
+        0.31113567274140314,
+        0.46523483876775235
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "decode": {
+      "Q": [
+        1.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.7071067811865475,
+        0.7071067811865475,
+        1.414213562373095
+      ],
+      "attention_probabilities": [
+        0.2482550782577231,
+        0.2482550782577231,
+        0.5034898434845538
+      ],
+      "attention_output": [
+        0.7517449217422769,
+        0.7517449217422769
+      ],
+      "logits": [
+        0.0,
+        0.7517449217422769,
+        0.8222210081556154
+      ],
+      "token_probabilities": [
+        0.1853140305611126,
+        0.39299495327678785,
+        0.4216910161620996
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "note": "Only this weight is rounded to BF16; all arithmetic remains binary64 reference, not a BF16 kernel simulation."
+  },
+  "deployed_bf16": {
+    "weight_file": "checkpoint.bin",
+    "metadata_file": "checkpoint.meta.json",
+    "metadata": {
+      "format": "teaching-raw-bf16",
+      "byte_order": "little",
+      "tensors": {
+        "embedding": {
+          "shape": [
+            3,
+            2
+          ],
+          "dtype": "BF16",
+          "byte_offsets": [
+            0,
+            12
+          ]
+        },
+        "Wq": {
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "BF16",
+          "byte_offsets": [
+            12,
+            20
+          ]
+        },
+        "Wk": {
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "BF16",
+          "byte_offsets": [
+            20,
+            28
+          ]
+        },
+        "Wv": {
+          "shape": [
+            2,
+            2
+          ],
+          "dtype": "BF16",
+          "byte_offsets": [
+            28,
+            36
+          ]
+        },
+        "Wout": {
+          "shape": [
+            2,
+            3
+          ],
+          "dtype": "BF16",
+          "byte_offsets": [
+            36,
+            48
+          ]
+        }
+      }
+    },
+    "parameter_count": 24,
+    "payload_bytes": 48,
+    "payload_hex": "80 3f 00 00 00 00 80 3f 80 3f 80 3f 80 3f 00 00 00 00 80 3f 80 3f 00 00 00 00 80 3f 80 3f 00 00 00 00 80 3f 00 00 80 3f 00 00 00 00 00 00 8c 3f",
+    "loaded_model": {
+      "embedding": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "Wq": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wk": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wv": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "Wout": [
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.09375
+        ]
+      ]
+    },
+    "changed_weight_byte_offset": 46,
+    "changed_weight_bytes_hex": "8c 3f",
+    "prefill": {
+      "Q": [
+        0.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.0,
+        0.7071067811865475
+      ],
+      "attention_probabilities": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "attention_output": [
+        0.3302384506733431,
+        0.6697615493266569
+      ],
+      "logits": [
+        0.0,
+        0.3302384506733431,
+        0.732551694576031
+      ],
+      "token_probabilities": [
+        0.2236294884908445,
+        0.31113567274140314,
+        0.46523483876775235
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "decode": {
+      "Q": [
+        1.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "attention_scores": [
+        0.7071067811865475,
+        0.7071067811865475,
+        1.414213562373095
+      ],
+      "attention_probabilities": [
+        0.2482550782577231,
+        0.2482550782577231,
+        0.5034898434845538
+      ],
+      "attention_output": [
+        0.7517449217422769,
+        0.7517449217422769
+      ],
+      "logits": [
+        0.0,
+        0.7517449217422769,
+        0.8222210081556154
+      ],
+      "token_probabilities": [
+        0.1853140305611126,
+        0.39299495327678785,
+        0.4216910161620996
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "K_int4": {
+      "scale": 0.3,
+      "zero_point": 0,
+      "codes": [
+        [
+          3,
+          0
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "packed_uint8": [
+        3,
+        48,
+        51
+      ],
+      "packed_hex": [
+        "0x03",
+        "0x30",
+        "0x33"
+      ],
+      "unpacked_codes": [
+        [
+          3,
+          0
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "reconstructed": [
+        [
+          0.8999999999999999,
+          0.0
+        ],
+        [
+          0.0,
+          0.8999999999999999
+        ],
+        [
+          0.8999999999999999,
+          0.8999999999999999
+        ]
+      ],
+      "packed_round_trip_verified": true
+    },
+    "V_int4": {
+      "scale": 0.3,
+      "zero_point": 0,
+      "codes": [
+        [
+          3,
+          0
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "packed_uint8": [
+        3,
+        48,
+        51
+      ],
+      "packed_hex": [
+        "0x03",
+        "0x30",
+        "0x33"
+      ],
+      "unpacked_codes": [
+        [
+          3,
+          0
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          3,
+          3
+        ]
+      ],
+      "reconstructed": [
+        [
+          0.8999999999999999,
+          0.0
+        ],
+        [
+          0.0,
+          0.8999999999999999
+        ],
+        [
+          0.8999999999999999,
+          0.8999999999999999
+        ]
+      ],
+      "packed_round_trip_verified": true
+    },
+    "V_only_quantized_decode": {
+      "Q": [
+        1.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "V_cache": [
+        [
+          0.8999999999999999,
+          0.0
+        ],
+        [
+          0.0,
+          0.8999999999999999
+        ],
+        [
+          0.8999999999999999,
+          0.8999999999999999
+        ]
+      ],
+      "attention_scores": [
+        0.7071067811865475,
+        0.7071067811865475,
+        1.414213562373095
+      ],
+      "attention_probabilities": [
+        0.2482550782577231,
+        0.2482550782577231,
+        0.5034898434845538
+      ],
+      "attention_output": [
+        0.6765704295680492,
+        0.6765704295680492
+      ],
+      "logits": [
+        0.0,
+        0.6765704295680492,
+        0.7399989073400539
+      ],
+      "token_probabilities": [
+        0.1975092893968353,
+        0.3885244288384146,
+        0.41396628176475003
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "KV_quantized_decode": {
+      "Q": [
+        1.0,
+        1.0
+      ],
+      "K_cache": [
+        [
+          0.8999999999999999,
+          0.0
+        ],
+        [
+          0.0,
+          0.8999999999999999
+        ],
+        [
+          0.8999999999999999,
+          0.8999999999999999
+        ]
+      ],
+      "V_cache": [
+        [
+          0.8999999999999999,
+          0.0
+        ],
+        [
+          0.0,
+          0.8999999999999999
+        ],
+        [
+          0.8999999999999999,
+          0.8999999999999999
+        ]
+      ],
+      "attention_scores": [
+        0.6363961030678926,
+        0.6363961030678926,
+        1.2727922061357853
+      ],
+      "attention_probabilities": [
+        0.25709198136895633,
+        0.25709198136895633,
+        0.4858160372620874
+      ],
+      "attention_output": [
+        0.6686172167679393,
+        0.6686172167679393
+      ],
+      "logits": [
+        0.0,
+        0.6686172167679393,
+        0.7313000808399336
+      ],
+      "token_probabilities": [
+        0.19883415438163535,
+        0.38803218955727664,
+        0.41313365606108804
+      ],
+      "selected_id": 2,
+      "selected_token": "猫"
+    },
+    "note": "All weights are truly serialized as BF16 and reloaded. Operations/softmax/accumulation use binary64 reference arithmetic, not a GPU BF16 kernel simulation."
+  },
+  "QAT_demo": {
+    "scale": 0.25,
+    "zero_point": 0,
+    "rounding": "nearest, ties to even",
+    "learning_rate": 0.5,
+    "initial_master": 1.0,
+    "steps": [
+      {
+        "step": 1,
+        "master_before": 1.0,
+        "forward_code": 4,
+        "forward_w": 1.0,
+        "forward_mean_loss": 0.6753626586347314,
+        "STE_gradient": -0.1843008553452602,
+        "update": 0.0921504276726301,
+        "master_after": 1.0921504276726302,
+        "next_forward_code": 4,
+        "next_forward_w": 1.0
+      },
+      {
+        "step": 2,
+        "master_before": 1.0921504276726302,
+        "forward_code": 4,
+        "forward_w": 1.0,
+        "forward_mean_loss": 0.6753626586347314,
+        "STE_gradient": -0.1843008553452602,
+        "update": 0.0921504276726301,
+        "master_after": 1.1843008553452603,
+        "next_forward_code": 5,
+        "next_forward_w": 1.25
+      },
+      {
+        "step": 3,
+        "master_before": 1.1843008553452603,
+        "forward_code": 5,
+        "forward_w": 1.25,
+        "forward_mean_loss": 0.6310297055407736,
+        "STE_gradient": -0.17033975894470205,
+        "update": 0.08516987947235102,
+        "master_after": 1.2694707348176113,
+        "next_forward_code": 5,
+        "next_forward_w": 1.25
+      }
+    ],
+    "final_master": 1.2694707348176113,
+    "final_quantized": {
+      "code": 5,
+      "value": 1.25
+    },
+    "final_quantized_mean_loss": 0.6310297055407736,
+    "PTQ_from_deployed_BF16": {
+      "source_w": 1.09375,
+      "code": 4,
+      "value": 1.0,
+      "mean_loss": 0.6753626586347314,
+      "training_steps": 1,
+      "note": "Main story checkpoint after ONE ordinary update; do not compare this with three-step QAT as a quality experiment."
+    },
+    "same_training_steps_PTQ": {
+      "ordinary_training_steps": [
+        {
+          "step": 1,
+          "w_before": 1.0,
+          "mean_loss": 0.6753626586347314,
+          "gradient": -0.1843008553452602,
+          "w_after": 1.0921504276726302
+        },
+        {
+          "step": 2,
+          "w_before": 1.0921504276726302,
+          "mean_loss": 0.6586153695132104,
+          "gradient": -0.17917182663594527,
+          "w_after": 1.1817363409906028
+        },
+        {
+          "step": 3,
+          "w_before": 1.1817363409906028,
+          "mean_loss": 0.6427882828021338,
+          "gradient": -0.1741641497844379,
+          "w_after": 1.2688184158828217
+        }
+      ],
+      "learning_rate": 0.5,
+      "master_after_three_steps": 1.2688184158828217,
+      "BF16_export": {
+        "value": 1.265625,
+        "hex": "0x3fa2"
+      },
+      "PTQ": {
+        "code": 5,
+        "value": 1.25
+      },
+      "PTQ_mean_loss": 0.6310297055407736,
+      "note": "Three ordinary updates versus three QAT updates, both starting from w=1 and using lr=0.5. Both end on the same INT4 grid point here."
+    },
+    "rounding_master_after_every_update": [
+      {
+        "step": 1,
+        "attempted_update_result": 1.0921504276726302,
+        "stored_w": 1.0
+      },
+      {
+        "step": 2,
+        "attempted_update_result": 1.0921504276726302,
+        "stored_w": 1.0
+      },
+      {
+        "step": 3,
+        "attempted_update_result": 1.0921504276726302,
+        "stored_w": 1.0
+      }
+    ],
+    "true_local_discrete_gradient_near_w_1": 0.0,
+    "tie_cases": [
+      {
+        "input": 1.125,
+        "reconstructed": 1.0
+      },
+      {
+        "input": 1.375,
+        "reconstructed": 1.5
+      },
+      {
+        "input": -1.125,
+        "reconstructed": -1.0
+      },
+      {
+        "input": -1.375,
+        "reconstructed": -1.5
+      }
+    ],
+    "boundary": "At w=1.125, nearest-even still chooses 1; values just above 1.125 choose 1.25.",
+    "interpretation": "Demonstrates quantized forward feedback and accumulated master updates. It does NOT show QAT superiority: with three updates on each side, QAT and ordinary-training-then-PTQ end at the same quantized value."
+  }
+}

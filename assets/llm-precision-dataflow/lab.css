@@ -1,0 +1,60 @@
+.precision-lab {
+  margin: 30px 0 36px;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font: 16px/1.65 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.precision-lab *, .precision-lab *::before, .precision-lab *::after { box-sizing: border-box; }
+.precision-lab .precision-lab-title { margin: 0 0 8px; font-size: 20px; line-height: 1.5; }
+.precision-lab p { margin: 0 0 16px; font-size: 16px; line-height: 1.7; }
+.precision-lab .precision-lab-label { margin: 24px 0 10px; color: var(--hue-blue); font-size: 16px; font-weight: 650; }
+.precision-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.precision-lab .precision-controls { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 20px 0 16px; }
+.precision-controls label { display: flex; flex: 1 1 220px; flex-direction: column; gap: 6px; font-size: 16px; }
+.precision-controls select { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--input-bg); color: var(--text); font: inherit; }
+.precision-controls select:focus-visible { outline: 2px solid var(--hue-blue); outline-offset: 3px; }
+.precision-controls select:disabled { opacity: .7; }
+.precision-lab .precision-quick-result { padding: 12px 14px; border-left: 3px solid var(--hue-purple); background: var(--bg); color: var(--text); font-size: 16px; }
+.precision-lab .precision-weights { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.precision-weight { padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.precision-weight-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; }
+.precision-weight-head strong { color: var(--hue-blue); font: 650 18px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-row-status { color: var(--text-soft); font-size: 14px; }
+.precision-lab .precision-stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.precision-stages dt { margin: 0 0 4px; color: var(--text-soft); font-size: 14px; line-height: 1.5; }
+.precision-stages dd { margin: 0; font: 550 18px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-stages .precision-code { color: var(--hue-orange); letter-spacing: .1em; }
+.precision-stages .precision-rebuilt { color: var(--hue-purple); }
+.precision-bytes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.precision-byte { border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--bg); }
+.precision-byte > strong { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 16px; }
+.precision-byte > strong > span { color: var(--hue-purple); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-nibbles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+.precision-nibbles span { display: grid; gap: 4px; }
+.precision-nibbles small { color: var(--text-soft); font-size: 14px; }
+.precision-nibbles b { display: block; padding: 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--hue-orange); text-align: center; letter-spacing: .14em; font: 600 20px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-lab .precision-memory-note { margin: 12px 0 0; color: var(--text-soft); font-size: 15px; }
+.precision-lab .precision-vector { display: block; font: 550 17px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-lab .precision-dot-products { margin: 10px 0 14px; font: 500 17px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 14px; }
+.precision-results div { padding: 12px; border-left: 3px solid var(--hue-purple); background: var(--bg); }
+.precision-results dt { font-size: 14px; color: var(--text-soft); }
+.precision-results dd { margin: 4px 0 0; color: var(--hue-purple); font: 650 24px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.precision-lab .precision-observation { margin: 0 0 14px; }
+.precision-lab .precision-boundary { border-top: 1px solid var(--border); padding-top: 14px; margin-bottom: 0; font-size: 14px; color: var(--text-soft); }
+.precision-lab .precision-announcement { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 640px) {
+  .precision-lab { padding: 16px 12px; }
+  .precision-inputs { grid-template-columns: 1fr; gap: 0; }
+  .precision-lab .precision-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+  .precision-stages > div:last-child { grid-column: 1 / -1; padding-top: 8px; border-top: 1px dashed var(--border); }
+  .precision-bytes { grid-template-columns: 1fr; }
+  .precision-weight { padding: 12px; }
+  .precision-results { grid-template-columns: 1fr; gap: 8px; }
+  .precision-results div { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .precision-results dd { margin: 0; font-size: 22px; }
+}

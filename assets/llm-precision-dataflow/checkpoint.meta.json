@@ -1,0 +1,61 @@
+{
+  "format": "teaching-raw-bf16",
+  "byte_order": "little",
+  "tensors": {
+    "embedding": {
+      "shape": [
+        3,
+        2
+      ],
+      "dtype": "BF16",
+      "byte_offsets": [
+        0,
+        12
+      ]
+    },
+    "Wq": {
+      "shape": [
+        2,
+        2
+      ],
+      "dtype": "BF16",
+      "byte_offsets": [
+        12,
+        20
+      ]
+    },
+    "Wk": {
+      "shape": [
+        2,
+        2
+      ],
+      "dtype": "BF16",
+      "byte_offsets": [
+        20,
+        28
+      ]
+    },
+    "Wv": {
+      "shape": [
+        2,
+        2
+      ],
+      "dtype": "BF16",
+      "byte_offsets": [
+        28,
+        36
+      ]
+    },
+    "Wout": {
+      "shape": [
+        2,
+        3
+      ],
+      "dtype": "BF16",
+      "byte_offsets": [
+        36,
+        48
+      ]
+    }
+  }
+}
