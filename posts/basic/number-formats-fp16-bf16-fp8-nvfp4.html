@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <script>(function(){try{var saved=localStorage.getItem('yichuan-theme');document.documentElement.setAttribute('data-theme',saved||(window.matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'));}catch(e){}})();</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>从一个数看懂数据精度：FP16、BF16、FP8、NVFP4 与 NF4 · MOFANG</title>
+  <meta name="description" content="从13.25的二进制编码出发，手算符号、指数、尾数、舍入与范围，再拆开INT量化、FP4 E2M1、NVFP4两级缩放和NF4正态码本。含交互编码器、结构图、完整数值例子与使用场景。" />
+  <link rel="canonical" href="https://xiaomofang.github.io/posts/basic/number-formats-fp16-bf16-fp8-nvfp4.html" />
+  <link rel="stylesheet" href="../../styles.css?v=71" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+</head>
+<body class="precision-post">
+  <header class="site-header"><div class="header-inner"><a href="../../index.html" class="logo"><span class="logo-dot"></span><span class="logo-text">MOFANG</span></a><div class="header-actions"><nav class="site-nav"><a href="../../index.html">全部文章</a></nav><button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button></div></div></header>
+  <main class="site-main"><article class="post-page precision-article">
+    <header class="post-page-header">
+      <p class="post-page-category">Basic Knowledge · 数值表示与量化</p>
+      <h1 class="post-page-title">从一个数看懂数据精度：<br />FP16、BF16、FP8、NVFP4 与 NF4</h1>
+      <p class="post-lead">同一个 <strong>13.25</strong>，为什么有的格式原样保存，有的变成 13，有的变成 14？答案藏在有限的二进制刻度里。沿着一个数的编码、舍入与还原，理解范围、精度和缩放，再分清容易混淆的 <strong>NVFP4</strong> 与 <strong>NF4</strong>：前者是 NVIDIA 的块缩放浮点方案，后者才与正态分布码本有关。格式依据 <a href="#ref-ptx">PTX / CUDA 文档</a>、<a href="#ref-nvfp4">NVFP4 说明</a>和 <a href="#ref-qlora">QLoRA 原论文</a>核对。</p>
+      <div class="post-page-keywords" aria-label="关键词"><a class="post-keyword-chip" href="../../index.html?keyword=quantization">模型量化</a><a class="post-keyword-chip" href="../../index.html?keyword=hardware">硬件与 Kernel</a><a class="post-keyword-chip" href="../../index.html?keyword=training">训练</a></div>
+      <p class="post-page-meta" data-date="2026-12-01" data-author="MOFANG">2026年12月1日 · MOFANG</p>
+    </header>
+    <section class="post-page-content">
+      <nav class="precision-toc" aria-label="文章目录"><a href="#map">先把名称放对位置</a><a href="#binary">13.25 的二进制</a><a href="#fp16">完整编码与还原</a><a href="#rounding">舍入与刻度间距</a><a href="#ranges">范围从哪里来</a><a href="#integers">INT8 / INT4</a><a href="#fp4">FP4 的 16 个编码</a><a href="#nvfp4">NVFP4 两级缩放</a><a href="#nf4">NF4 与正态分布</a><a href="#compute">存储、乘法与累积</a><a href="#usage">常用场景与选择</a></nav>
+
+      <h2 id="map">一、这些名字不全在描述同一件事</h2>
+      <p>先分清三个问题：<strong>一个数怎样编码？一组数怎样共享尺度？运算时用什么精度？</strong>它们有关联，却不能互相替代。「用了 4 bit」可能只是在说权重的存储，不能据此断言所有乘法、加法和参数更新都在 4 bit 中完成。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>三种不同层次的名称</caption><thead><tr><th>层次</th><th>典型名字</th><th>真正描述的内容</th></tr></thead><tbody>
+        <tr><td>单个数的编码</td><td>INT8、FP16、BF16、FP8 E4M3、FP4 E2M1</td><td>给定一串比特，怎样读出一个值。</td></tr>
+        <tr><td>量化表示与尺度组织</td><td>INT4 分组量化、MXFP4、NVFP4、NF4</td><td>低位宽编码如何配合 scale、零点或码本恢复近似值。</td></tr>
+        <tr><td>计算模式</td><td>TF32、混合精度乘加</td><td>数据进入运算器后，乘法输入和累积过程用什么精度。</td></tr>
+      </tbody></table></div>
+      <p>FP 是 Floating Point，INT 是 Integer。后面的 8、16、32 通常是单个标量编码的位数：8 bit = 1 byte，16 bit = 2 byte。8 位只有 256 种编码，16 位只有 65,536 种编码；其中还可能留一些给零、无穷和 NaN。<strong>范围再大，也不代表范围内的所有实数都能保存。</strong></p>
+      <p>把数值格式想成一把尺子：范围是覆盖多远，精度是刻度多密。浮点尺子的刻度并不均匀；整数在固定 scale 下是均匀的；NF4 的刻度由码本安排。下面的每一次量化，都是在选择一个可表示的刻度。</p>
+
+      <h2 id="binary">二、先不用格式：把 13.25 变成二进制</h2>
+      <p>十进制的小数位依次是十分之一、百分之一；二进制的小数位则是二分之一、四分之一、八分之一。下标 2 表示二进制，不能把二进制的 <code>0.1</code> 读成十进制的 0.1。</p>
+      <pre><code>二进制位权：  8   4   2   1   .   1/2   1/4   1/8
+13.25 的位：  1   1   0   1   .    0     1     0
+
+1101.01₂ = 8 + 4 + 1 + 1/4 = 13.25</code></pre>
+      <p>整数转换时不断除以 2，把余数倒序排列：13÷2 余 1，6÷2 余 0，3÷2 余 1，1÷2 余 1，得到 <code>1101</code>。小数转换时不断乘以 2，顺序取整数部分：0.25×2=0.5 取 0，0.5×2=1 取 1，得到 <code>.01</code>。</p>
+      <p>再把小数点移到第一个 1 后面，变成二进制科学计数法：</p>
+      <div class="math-block">\[13.25=(1101.01)_2=(1.10101)_2\times2^3.\]</div>
+      <p>小数点左移 3 位，就乘以 2³ 补回来。现在这个数分成了三部分：正号、有效数字 <code>1.10101</code>、实际指数 3。对于非零二进制正规数，前导位总是 1，因而可以约定不存这个 1，解码时补回来。</p>
+      <p><strong>「尾数位」通常指实际存储的小数部分，不含这个隐含的 1。</strong>例如 FP16 有 10 位小数域，正规数实际拥有 11 位二进制有效精度。这与「保留十位十进制小数」完全不同。</p>
+
+      <h2 id="fp16">三、填入三个区域，再反向读回来</h2>
+      <p>以 FP16 为例，它的 16 位被分成符号 S、指数 E、小数域 M。S=0 表示正数，S=1 表示负数；指数域存的是带偏置的非负整数；尾数负责细节。<a href="#ref-floating">[1]</a></p>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 352" role="img" aria-label="FP16 与 BF16 的16位分配以及13.25的编码"><title>FP16 与 BF16 的16位分配以及13.25的编码</title><text x="24" y="34" class="nf-title" text-anchor="start">同样 16 位，范围与细节怎样分配</text><text x="24" y="121" class="nf-title" text-anchor="start">FP16</text><rect x="150" y="90" width="36" height="52" rx="4" class="nf-neutral" /><text x="168.0" y="123" class="nf-digits" text-anchor="middle">0</text><text x="168.0" y="172" class="nf-label" text-anchor="middle">符号 1 位</text><rect x="190" y="90" width="196" height="52" rx="4" class="nf-blue" /><text x="288.0" y="123" class="nf-digits" text-anchor="middle">10010</text><text x="288.0" y="172" class="nf-label" text-anchor="middle">指数 5 位</text><rect x="390" y="90" width="396" height="52" rx="4" class="nf-orange" /><text x="588.0" y="123" class="nf-digits" text-anchor="middle">1010100000</text><text x="588.0" y="172" class="nf-label" text-anchor="middle">尾数 10 位</text><text x="24" y="241" class="nf-title" text-anchor="start">BF16</text><rect x="150" y="210" width="36" height="52" rx="4" class="nf-neutral" /><text x="168.0" y="243" class="nf-digits" text-anchor="middle">0</text><text x="168.0" y="292" class="nf-label" text-anchor="middle">符号 1 位</text><rect x="190" y="210" width="316" height="52" rx="4" class="nf-blue" /><text x="348.0" y="243" class="nf-digits" text-anchor="middle">10000010</text><text x="348.0" y="292" class="nf-label" text-anchor="middle">指数 8 位</text><rect x="510" y="210" width="276" height="52" rx="4" class="nf-orange" /><text x="648.0" y="243" class="nf-digits" text-anchor="middle">1010100</text><text x="648.0" y="292" class="nf-label" text-anchor="middle">尾数 7 位</text><text x="24" y="330" class="nf-muted" text-anchor="start">输入都是 13.25；蓝色指数决定量级，橙色尾数保存细节。</text></svg><figcaption>两种格式都能精确保存 13.25；BF16 把更多位置分给指数，因此可用的尾数更短。</figcaption></figure>
+      <h3>指数为什么要加一个 bias？</h3>
+      <p>实际指数既可能是 3，也可能是 −3。指数域按无符号整数读，不能直接写负号，于是把指数刻度整体平移。FP16 的偏置 bias=15，因此存储指数是 3+15=18，即二进制 <code>10010</code>。若实际指数是 −3，则存成 12，即 <code>01100</code>。符号位控制的是整个数的正负，不能拿它表示指数的正负。</p>
+      <p>把 <code>1.10101</code> 开头的 1 省略，剩下 <code>10101</code>，再向右补零到 10 位。三个区域合起来就是：</p>
+      <pre><code>十进制输入：13.25
+标准形式：  1.10101₂ × 2³
+符号：      0
+指数：      3 + 15 = 18 = 10010₂
+尾数：      1010100000
+
+FP16 位串： 0 | 10010 | 1010100000
+十六进制：  0x4AA0</code></pre>
+      <p>十六进制只是把每 4 个 bit 合写成一个符号，既不增加精度，也不是另一种浮点格式。这里写的是高位在左的逻辑位串；内存中的字节顺序还涉及大小端，不能把位串顺序与内存字节序混为一谈。</p>
+      <h3>从 0x4AA0 还原 13.25</h3>
+      <p>符号为正；指数域读出 18，再减去 15，得到实际指数 3；尾数补回前导 1，得到 <code>1.10101₂</code>：</p>
+      <div class="math-block">\[1.10101_2=1+\frac12+\frac18+\frac1{32}=1.65625,\qquad 1.65625\times 2^3=13.25.\]</div>
+      <p>对于正规数，这个过程可以写成统一公式。这里 m 是尾数域的位数，M 是把该域当作无符号整数读出的值，E 则是指数域的整数值：</p>
+      <div class="math-block">\[x=(-1)^S\left(1+\frac{M}{2^m}\right)2^{E-b},\qquad b=\mathrm{bias}.\]</div>
+      <p>这次 M=<code>1010100000₂</code>=672，所以 1+672/1024=1.65625。要保存 −13.25，只需把最前面的 S 改为 1。<strong>只有正常的有限正规数直接使用这条公式</strong>，零、次正规数和特殊值稍后单独处理。</p>
+      <h3>同一个数换成 BF16、FP32、FP64</h3>
+      <p>原数不变，改变的是字段容量与指数偏置。13.25 的二进制只需要 5 位小数，所以以下四种格式都能精确存下：</p>
+      <pre><code>FP16  S/E/M = 1/5/10，bias=15
+0 | 10010 | 1010100000                         → 0x4AA0
+
+BF16  S/E/M = 1/8/7，bias=127
+0 | 10000010 | 1010100                        → 0x4154
+
+FP32  S/E/M = 1/8/23，bias=127
+0 | 10000010 | 10101000000000000000000        → 0x41540000
+
+FP64  S/E/M = 1/11/52，bias=1023
+0 | 10000000010 | 10101 后补 47 个零          → 0x402A800000000000</code></pre>
+      <p>BF16 的 BF 是 Brain Floating Point 的缩写。它保留了 FP32 的 8 位指数，但把小数域缩短为 7 位，因此<strong>量级范围接近 FP32，细节精度低于 FP16</strong>。最大有限值和最小非零值不与 FP32 完全相同。<a href="#ref-te">[2]</a></p>
+
+      <h2 id="rounding">四、位数不够时，舍掉的究竟是什么？</h2>
+      <p>13.25 可以精确存入 FP16 和 BF16，却放不进只有 3 位或 2 位尾数的 FP8。本文普通转换例子采用<strong>最近舍入，恰好中点时取偶（RNE）</strong>。「偶」指最终保留的最低有效二进制位为 0，不是对原始十进制数判断奇偶。训练算法也可能使用随机舍入，不能把一种示例模式视作所有实现的默认。<a href="#ref-floating">[1]</a></p>
+      <h3>E4M3 与 E5M2：同是 8 位，刻度不同</h3>
+      <p>FP8 不是唯一的一种格式。这里的 E4M3 指常见 <strong>E4M3FN</strong>（bias=7）；E5M2 指带无穷和 NaN 的常见版本（bias=15），不包括 FNUZ 等不同编码变体。<a href="#ref-fp8">[3]</a></p>
+      <pre><code>13.25 = 1.10101₂ × 2³
+
+E4M3FN：这一段相邻刻度是 13 与 14
+距离分别为 0.25、0.75 → 选择 13
+编码：0 | 1010 | 101
+解码：(1 + 1/2 + 1/8) × 8 = 13
+
+E5M2：这一段相邻刻度是 12 与 14
+距离分别为 1.25、0.75 → 选择 14
+编码：0 | 10010 | 11
+解码：(1 + 1/2 + 1/4) × 8 = 14</code></pre>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 345" role="img" aria-label="两种FP8格式在12至15之间的刻度与13.25的最近舍入"><title>两种FP8格式在12至15之间的刻度与13.25的最近舍入</title><text x="24" y="32" class="nf-title" text-anchor="start">13.25 落在刻度之间：选择最近的可表示值</text><text x="24" y="82" class="nf-label" text-anchor="start">E4M3FN</text><line x1="150" y1="112" x2="750" y2="112" class="d-axis" /><line x1="150" y1="102" x2="150" y2="122" class="nf-tick" /><text x="150" y="150" class="nf-label" text-anchor="middle">12</text><line x1="350" y1="102" x2="350" y2="122" class="nf-tick" /><text x="350" y="150" class="nf-label" text-anchor="middle">13</text><line x1="550" y1="102" x2="550" y2="122" class="nf-tick" /><text x="550" y="150" class="nf-label" text-anchor="middle">14</text><line x1="750" y1="102" x2="750" y2="122" class="nf-tick" /><text x="750" y="150" class="nf-label" text-anchor="middle">15</text><circle cx="350" cy="112" r="7" class="nf-blue-dot" /><circle cx="400" cy="112" r="6" class="nf-orange-dot" /><line x1="350" y1="92" x2="400" y2="92" class="nf-route" /><text x="400" y="76" class="nf-orange-text" text-anchor="middle">输入 13.25</text><text x="24" y="206" class="nf-label" text-anchor="start">E5M2</text><line x1="150" y1="236" x2="750" y2="236" class="d-axis" /><line x1="150" y1="226" x2="150" y2="246" class="nf-tick" /><text x="150" y="274" class="nf-label" text-anchor="middle">12</text><line x1="550" y1="226" x2="550" y2="246" class="nf-tick" /><text x="550" y="274" class="nf-label" text-anchor="middle">14</text><circle cx="550" cy="236" r="7" class="nf-blue-dot" /><circle cx="400" cy="236" r="6" class="nf-orange-dot" /><line x1="400" y1="216" x2="550" y2="216" class="nf-route" /><text x="400" y="200" class="nf-orange-text" text-anchor="middle">输入 13.25</text><text x="24" y="320" class="nf-label" text-anchor="start">E4M3FN：13.25 → 13（误差 −0.25）</text><text x="440" y="320" class="nf-label" text-anchor="start">E5M2：13.25 → 14（误差 +0.75）</text></svg><figcaption>橙点是输入，蓝点是舍入结果。E5M2 在这里的间隔为 2，直接截位得到的 12 并不是最近值。</figcaption></figure>
+      <p>如果直接把 <code>1.10101</code> 截成 <code>1.10</code>，结果会是 12，错过更近的 14。因此格式转换不能一概理解为「删除末尾的 bit」。中点还需单独判断：E4M3FN 的 13.5 正好位于 13 和 14 之间，13 的最低保留位为 1，14 为 0，因此 RNE 选 14。</p>
+      <h3>尾数控制相对精细程度，不是固定的小数位数</h3>
+      <p>在同一个正规数区间 \([2^e,2^{e+1})\) 中，尾数最低位对应的步长为：</p>
+      <div class="math-block">\[\Delta=2^{e-m}.\]</div>
+      <p>在 [1,2) 内，FP16 的步长是 2⁻¹⁰=0.0009765625，BF16 是 2⁻⁷=0.0078125；在 [1024,2048) 内，FP16 的步长变成 1，BF16 变成 8。<strong>越大的数，绝对刻度往往越粗；同样数量级下，多 3 位尾数把间隔缩小为原来的八分之一。</strong></p>
+      <p>例如最近舍入时，1.001 存入 FP16 变成 1.0009765625，存入 BF16 变成 1。0.1 的二进制则是无限循环的 <code>0.0001100110011…</code>，FP16 近似为 0.0999755859375，BF16 近似为 0.10009765625。把已经变粗的 BF16 再转回 FP32，只会精确保存这个近似值，丢掉的细节不会自动恢复。</p>
+      <div id="precision-lab" data-reading-ui></div><noscript><p>交互实验需要 JavaScript；上面的位串与计算过程已完整列出。</p></noscript>
+
+      <h2 id="ranges">五、最大值、最小正规数和最小非零数</h2>
+      <p>FP16 的 5 位指数能编码 0～31，但编码 0 用于零与次正规数，31 用于无穷与 NaN；正规数只能用 1～30。减去 bias=15，得到实际指数 −14～15。最大值要同时用最大的有限指数和最大的尾数：</p>
+      <div class="math-block">\[x_{\max}=(1.1111111111)_2\times2^{15}=(2-2^{-10})2^{15}=65504.\]</div>
+      <p>最小正规正数取指数编码 1、尾数全零，得到 1×2⁻¹⁴≈6.1035×10⁻⁵。为了继续靠近零，指数编码 0 启用<strong>次正规数（subnormal）</strong>：不再补前导 1，指数固定为 1−bias。这是一段固定步长、有效精度逐渐减少的过渡区。</p>
+      <div class="math-block">\[x_{\text{subnormal}}=(-1)^S\frac{M}{2^m}\,2^{1-b},\qquad x_{\min&gt;0}=2^{1-b-m}.\]</div>
+      <p>FP16 最小非零值只有尾数末位为 1：<code>0 | 00000 | 0000000001</code>，所以是 2⁻¹⁰×2⁻¹⁴=2⁻²⁴≈5.9605×10⁻⁸。尾数也全零时就是零，符号位仍可区分 +0 和 −0。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>浮点原始编码的理论边界；所有最小值均指正数，未叠加外部 scale</caption><thead><tr><th>格式</th><th>S / E / M</th><th>bias</th><th>最大有限值</th><th>最小正规值</th><th>最小非零值</th></tr></thead><tbody>
+        <tr><td>FP64</td><td>1 / 11 / 52</td><td>1023</td><td>≈1.80×10³⁰⁸</td><td>2⁻¹⁰²² ≈2.23×10⁻³⁰⁸</td><td>2⁻¹⁰⁷⁴ ≈4.94×10⁻³²⁴</td></tr>
+        <tr><td>FP32</td><td>1 / 8 / 23</td><td>127</td><td>≈3.40×10³⁸</td><td>2⁻¹²⁶ ≈1.18×10⁻³⁸</td><td>2⁻¹⁴⁹ ≈1.40×10⁻⁴⁵</td></tr>
+        <tr><td>BF16</td><td>1 / 8 / 7</td><td>127</td><td>≈3.39×10³⁸</td><td>2⁻¹²⁶ ≈1.18×10⁻³⁸</td><td>2⁻¹³³ ≈9.18×10⁻⁴¹</td></tr>
+        <tr><td>FP16</td><td>1 / 5 / 10</td><td>15</td><td>65,504</td><td>2⁻¹⁴ ≈6.10×10⁻⁵</td><td>2⁻²⁴ ≈5.96×10⁻⁸</td></tr>
+        <tr><td>FP8 E5M2</td><td>1 / 5 / 2</td><td>15</td><td>57,344</td><td>2⁻¹⁴ ≈6.10×10⁻⁵</td><td>2⁻¹⁶ ≈1.53×10⁻⁵</td></tr>
+        <tr><td>FP8 E4M3FN</td><td>1 / 4 / 3</td><td>7</td><td>448</td><td>2⁻⁶ =0.015625</td><td>2⁻⁹ =0.001953125</td></tr>
+        <tr><td>FP4 E2M1</td><td>1 / 2 / 1</td><td>1</td><td>6</td><td>1</td><td>0.5</td></tr>
+      </tbody></table></div>
+      <p>负有限值关于零对称；上表描述边界，不是连续区间内的每个数都能表示。次正规数是格式层面的能力，某些硬件、指令或运行模式会把它们置零。超过范围可能产生无穷，也可能饱和到最大有限值，取决于格式与转换指令；不能把某个库的默认行为当成普遍规律。</p>
+      <p>对 FP16、BF16、FP32、FP64 和这里的 E5M2，可用指数全一保留给特殊值的规则推导最大有限值：\((2-2^{-m})2^{(2^k-2)-b}\)，其中 k 是指数位数。<strong>E4M3FN 与 E2M1 是例外。</strong>E4M3FN 的指数全一仍能编码有限数，最大实际指数为 8；在这个指数下，尾数 <code>111</code> 留给 NaN，最大有限有效数字只能到 1.110₂，所以 1.75×256=448。它有 NaN，没有无穷。E2M1 则连 Inf/NaN 都没有。<a href="#ref-ptx">[4]</a></p>
+
+      <h2 id="integers">六、INT8、UINT8 与 INT4：整数怎样表示小数</h2>
+      <p>整数没有指数和尾数。常见有符号整数使用补码，n 位范围是 \([-2^{n-1},2^{n-1}-1]\)。因此 INT8 是 −128～127，INT4 是 −8～7；无符号 UINT8 是 0～255，UINT4 是 0～15。<strong>这是整数编码范围，还不是量化后原始数据的范围。</strong></p>
+      <h3>为什么 −5 是 11111011？</h3>
+      <pre><code>+5：       00000101
+逐位取反： 11111010
+再加 1：   11111011
+
+把最高位权重记为 −128：
+−128 + 64 + 32 + 16 + 8 + 0 + 2 + 1 = −5</code></pre>
+      <p>这不是「1 位符号 + 7 位绝对值」。若按那个解释，<code>10000000</code> 会变成负零；在 INT8 补码中它实际是 −128。4 位补码同样如此：<code>1011</code> 表示 −8+2+1=−5。</p>
+      <h3>有了 scale，整数刻度才对应小数</h3>
+      <p>最常见的仿射量化可写成下面两式。s&gt;0 是反量化乘数，z 是整数零点；clip 表示把超出编码范围的结果截到边界：</p>
+      <div class="math-block">\[q=\operatorname{clip}\left(\operatorname{round}(x/s)+z,q_{\min},q_{\max}\right),\qquad \hat{x}=s(q-z).\]</div>
+      <p>取 INT8、s=0.25、z=0，13.25÷0.25=53，存下 <code>00110101</code>；读回 53×0.25=13.25，恰好没有误差。若原数为 13.3，53.2 舍入成 53，读回仍是 13.25，误差 −0.05。此时整个表示范围为 −32～31.75，步长为 0.25。</p>
+      <p>再看 INT4：取 s=0.5、z=0、x=−2.2，得到 −4.4 舍入为 −4，4 位补码是 <code>1100</code>，读回 −4×0.5=−2。其可表示范围是 −4～3.5。如果 x=5，则 10 超出 INT4 上界 7，只能 clip 到 7，读回 3.5，产生明显的饱和误差。</p>
+      <h3>两个 INT4 怎样打包进一个字节？</h3>
+      <p>取原始数据 [2.6, −1.4]，仍使用 s=0.5、z=0。除以尺度得到 [5.2, −2.8]，最近舍入得到整数 [5, −3]；它们的四位编码分别是 <code>0101</code> 和 <code>1101</code>。约定第一个数放低四位、第二个数放高四位，可以拼成一个字节：</p>
+      <pre><code>第二个数 −3       第一个数 +5
+    1101             0101
+            ↓ 打包
+        11010101₂ = 0xD5
+
+拆低四位：0xD5 &amp; 0x0F = 5
+拆高四位：0xD5 &gt;&gt; 4   = 13
+四位补码解读：13 ≥ 8，因此 13 − 16 = −3
+
+乘回 scale=0.5：[5, −3] → [2.5, −1.5]
+与原始值比较：误差为 [−0.1, −0.1]</code></pre>
+      <p>字节本身只是打包容器；把 <code>0xD5</code> 直接当成一个 INT8 会读到 −43，这不是那两个 INT4 的含义。这里的高低半字节顺序是教学约定，实际内核还可能采用不同顺序或交错布局。</p>
+      <p>4 位权重还要为元数据付费。例如每 64 个 INT4 共用一个 FP32 scale，且没有零点、对齐等额外开销，则平均为 4+32/64=4.5 bit/权重。许多实际方案使用 FP16 尺度或额外零点，必须根据具体布局计算，而不是把所有 INT4 都算成同一压缩率。</p>
+      <p>有的对称量化方案为了正负对称只使用 −127～127 或 −7～7，这不改变底层 INT8 / INT4 的补码范围。scale 和零点可能按张量、通道或分组共享，通常另占存储空间。想继续看 GPTQ、AWQ 怎样选择权重近似，可接着读本站的<a href="../inference/llm-quantization-guide.html">大模型量化全景</a>。<a href="#ref-trt">[5]</a></p>
+
+      <h2 id="fp4">七、FP4 E2M1：四个位到底能装下什么</h2>
+      <p>现在把浮点字段压缩到 <strong>1 位符号、2 位指数、1 位尾数</strong>，bias=1。这就是 NVFP4 和标准 MXFP4 使用的元素编码 E2M1。它不是 NF4，也不是 INT4。按 <a href="#ref-ocp">OCP MX 规范</a>，E=1、2、3 时用正规数公式；E=0 时只表示零与 0.5。</p>
+      <div class="math-block">\[q=\begin{cases}(-1)^S\,(M/2),&E=0,\\(-1)^S(1+M/2)2^{E-1},&E=1,2,3.\end{cases}\]</div>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>E2M1 全部 16 种编码，按正负成对列出</caption><thead><tr><th>正编码 S | E | M</th><th>计算</th><th>正值</th><th>负编码</th><th>负值</th></tr></thead><tbody>
+        <tr><td>0 | 00 | 0</td><td>0/2</td><td>+0</td><td>1 | 00 | 0</td><td>−0</td></tr>
+        <tr><td>0 | 00 | 1</td><td>1/2</td><td>0.5</td><td>1 | 00 | 1</td><td>−0.5</td></tr>
+        <tr><td>0 | 01 | 0</td><td>1×2⁰</td><td>1</td><td>1 | 01 | 0</td><td>−1</td></tr>
+        <tr><td>0 | 01 | 1</td><td>1.5×2⁰</td><td>1.5</td><td>1 | 01 | 1</td><td>−1.5</td></tr>
+        <tr><td>0 | 10 | 0</td><td>1×2¹</td><td>2</td><td>1 | 10 | 0</td><td>−2</td></tr>
+        <tr><td>0 | 10 | 1</td><td>1.5×2¹</td><td>3</td><td>1 | 10 | 1</td><td>−3</td></tr>
+        <tr><td>0 | 11 | 0</td><td>1×2²</td><td>4</td><td>1 | 11 | 0</td><td>−4</td></tr>
+        <tr><td>0 | 11 | 1</td><td>1.5×2²</td><td>6</td><td>1 | 11 | 1</td><td>−6</td></tr>
+      </tbody></table></div>
+      <p>16 个位模式只对应 <strong>15 个不同实数</strong>，因为 +0 和 −0 数值相等；最大幅值 6，最小正数 0.5，没有 Inf 或 NaN。指数 <code>11</code> 是可用指数，不能照搬 FP16 的特殊值规则。<a href="#ref-fp4api">[6]</a></p>
+      <p>例如位串 <code>0101</code> 拆成 <code>0 | 10 | 1</code>，数值是 (1+1/2)×2¹=3。裸 E2M1 显然无法保存 13.25；选择有限值饱和时只能到 6。实际应用会用外部尺度移动这些刻度，NVFP4 正是在此基础上组织尺度。</p>
+      <p>「FP4」这个名称本身并不唯一：例如 bitsandbytes 的 <code>quant_type="fp4"</code> 使用另一套编码，不能直接当成这里的 NVIDIA / OCP E2M1。比较精度前，应先确认具体格式。</p>
+
+      <h2 id="nvfp4">八、NVFP4：四位元素，加上两级共享尺度</h2>
+      <p><strong>NVFP4 不是「按正态分布存数」。</strong>它在 E2M1 元素之外增加尺度，常见一维方案每 16 个元素共享一个 FP8 E4M3 块尺度，再配一个整个张量共享的 FP32 全局尺度。这样同一套 ±{0,0.5,1,1.5,2,3,4,6} 刻度可以在不同块中覆盖不同的数值幅度。<a href="#ref-nvfp4">[7]</a></p>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 384" role="img" aria-label="NVFP4一维块的16个4位元素、FP8块尺度、FP32全局尺度和反量化"><title>NVFP4一维块的16个4位元素、FP8块尺度、FP32全局尺度和反量化</title><text x="24" y="32" class="nf-title" text-anchor="start">NVFP4 的尺度不是塞在每个元素的 4 位里</text><rect x="24" y="58" width="792" height="64" rx="4" class="nf-purple" /><text x="420" y="98" class="nf-label" text-anchor="middle">张量级 g = 0.5 · 一份 FP32（32 bit）</text><text x="24" y="166" class="nf-label" text-anchor="start">一个块：16 个 E2M1 元素</text><text x="620" y="166" class="nf-label" text-anchor="start">块尺度 sᵦ = 1.5</text><rect x="24" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="39" y="218" class="nf-label" text-anchor="middle">4</text><rect x="59" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="74" y="218" class="nf-label" text-anchor="middle">4</text><rect x="94" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="109" y="218" class="nf-label" text-anchor="middle">4</text><rect x="129" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="144" y="218" class="nf-label" text-anchor="middle">4</text><rect x="164" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="179" y="218" class="nf-label" text-anchor="middle">4</text><rect x="199" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="214" y="218" class="nf-label" text-anchor="middle">4</text><rect x="234" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="249" y="218" class="nf-label" text-anchor="middle">4</text><rect x="269" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="284" y="218" class="nf-label" text-anchor="middle">4</text><rect x="304" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="319" y="218" class="nf-label" text-anchor="middle">4</text><rect x="339" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="354" y="218" class="nf-label" text-anchor="middle">4</text><rect x="374" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="389" y="218" class="nf-label" text-anchor="middle">4</text><rect x="409" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="424" y="218" class="nf-label" text-anchor="middle">4</text><rect x="444" y="186" width="30" height="50" rx="4" class="nf-orange" /><text x="459" y="218" class="nf-label" text-anchor="middle">4</text><rect x="479" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="494" y="218" class="nf-label" text-anchor="middle">4</text><rect x="514" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="529" y="218" class="nf-label" text-anchor="middle">4</text><rect x="549" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="564" y="218" class="nf-label" text-anchor="middle">4</text><rect x="620" y="186" width="196" height="50" rx="4" class="nf-blue" /><text x="718" y="218" class="nf-label" text-anchor="middle">E4M3 · 8 bit</text><text x="24" y="269" class="nf-muted" text-anchor="start">每格 4 bit；元素区共 64 bit</text><text x="620" y="269" class="nf-muted" text-anchor="start">本块另存 8 bit</text><line x1="718" y1="122" x2="718" y2="181" class="nf-route" /><line x1="460" y1="236" x2="460" y2="294" class="nf-route" /><rect x="24" y="303" width="792" height="60" rx="4" class="nf-purple" /><text x="420" y="341" class="nf-label" text-anchor="middle">例：q = 3  ×  sᵦ = 1.5  ×  g = 0.5  →  x̂ = 2.25</text></svg><figcaption>一个常见一维块需要 64+8=72 bit；全局 FP32 尺度由整个张量共享。图中每个小格标的是位数。</figcaption></figure>
+      <p>本文统一把 scale 定义为<strong>反量化时乘上的数</strong>，记块尺度为 s<sub>b</sub>，全局尺度为 g：</p>
+      <div class="math-block">\[\hat{x}_{b,i}=q_{b,i}\,s_b\,g,\qquad q_{b,i}=Q_{\mathrm{E2M1}}\!\left(\frac{x_{b,i}}{s_bg}\right).\]</div>
+      <p>帽子表示还原的是近似值。某些库把 scale 命名给倒数 G=1/g，于是写成 q=Q(xG/s<sub>b</sub>)、x̂=q s<sub>b</sub>/G；两套定义等价。阅读代码时必须先确定乘除方向，不能只凭变量名拼公式。</p>
+      <h3>手算一组尺度，再量化一个完整块</h3>
+      <p>以基本 amax 方案为教学例：先把张量最大绝对值映射到 E2M1 上限 6 与 E4M3 上限 448 的乘积，再为局部块选择尺度。此处不复刻所有部署库的校准、优化和训练变换：</p>
+      <div class="math-block">\[g=\frac{a_{\mathrm{tensor}}}{6\times448},\qquad s_b=Q_{\mathrm{E4M3}}\!\left(\frac{a_b}{6g}\right).\]</div>
+      <p>假设整个张量的最大绝对值为 1344，且这个最大值位于其他块，因此全局 amax=1344，g=1344/(6×448)=0.5。现在看一个 amax=4.5 的 16 元素小块：s<sub>b</sub>=4.5/(6×0.5)=1.5，恰好可以用 E4M3 精确保存，编码 <code>0 | 0111 | 100</code>。合成尺度为 1.5×0.5=0.75。</p>
+      <p>于是本块的非负可还原刻度是：</p>
+      <pre><code>裸 E2M1： 0   0.5    1     1.5    2    3     4    6
+乘 0.75： 0   0.375  0.75  1.125  1.5  2.25  3    4.5</code></pre>
+      <p>取原数 x=2.2：先除以 0.75 得到约 2.9333，选择最近的 E2M1 值 3，保存编码 <code>0101</code>；再用 3×1.5×0.5=2.25 还原，误差为 +0.05。取 x=4.1：4.1/0.75≈5.4667，更接近 6 而非 4，所以还原为 4.5，误差 +0.4。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>同一块中四个元素的完整转换；s<sub>b</sub>=1.5，g=0.5，最近舍入</caption><thead><tr><th>原值 x</th><th>x / 0.75</th><th>E2M1 值 q</th><th>4 位编码</th><th>还原值 x̂</th><th>x̂ − x</th></tr></thead><tbody>
+        <tr><td>2.2</td><td>≈2.9333</td><td>3</td><td>0101</td><td>2.25</td><td>+0.05</td></tr>
+        <tr><td>4.1</td><td>≈5.4667</td><td>6</td><td>0111</td><td>4.5</td><td>+0.4</td></tr>
+        <tr><td>1</td><td>≈1.3333</td><td>1.5</td><td>0011</td><td>1.125</td><td>+0.125</td></tr>
+        <tr><td>−0.3</td><td>−0.4</td><td>−0.5</td><td>1001</td><td>−0.375</td><td>−0.075</td></tr>
+      </tbody></table></div>
+      <details class="precision-details"><summary>展开这个 16 元素块的所有数值</summary><pre><code>原值 x：
+[-4.5, -3.1, -2.2, -1.5, -1, -0.7, -0.3, 0,
+  0.3,  0.7,  1,    1.5,  2.2, 3.1, 4.1, 4.5]
+
+E2M1 值 q：
+[-6, -4, -3, -2, -1.5, -1, -0.5, 0,
+  0.5, 1, 1.5, 2, 3, 4, 6, 6]
+
+还原值 x̂ = q × 0.75：
+[-4.5, -3, -2.25, -1.5, -1.125, -0.75, -0.375, 0,
+  0.375, 0.75, 1.125, 1.5, 2.25, 3, 4.5, 4.5]</code></pre></details>
+      <p>这个例子的块尺度恰好可表示。一般情况下，<strong>块尺度也会被舍入成 FP8</strong>，因此元素量化必须使用真正存下来的尺度，而非理想的无限精度结果。全零张量、全零块、尺度下溢等也需要专门处理，不能直接把上述除法当作完整生产代码。部署中的全局尺度还可能由离线校准得到。<a href="#ref-te-nv">[8]</a></p>
+      <h3>为什么不是每个数平均只占 4 bit？</h3>
+      <p>16 个元素各 4 位，共 64 位，再加一个 8 位块尺度，共 72 位，也就是 9 字节。若张量有 N 个元素，N 是 16 的倍数，且保存一份 FP32 全局尺度，理想裸存储量是：</p>
+      <div class="math-block">\[\mathrm{bits}=4N+\frac{N}{16}\times8+32=4.5N+32.\]</div>
+      <p>因此平均为 4.5+32/N bit/元素。只看大张量的这份编码，它相对 FP16 的压缩比接近 16/4.5≈3.56，而不是 4。实际内存还受对齐、布局、高精度副本、未量化层、优化器与工作区影响；这也不是运行速度的倍数。</p>
+      <h3>FP4、MXFP4、NVFP4 差在哪</h3>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>按 OCP 标准 MXFP4 与常见 NVFP4 一维方案比较</caption><thead><tr><th>名称</th><th>元素编码</th><th>共享尺度</th><th>理想裸开销</th></tr></thead><tbody>
+        <tr><td>FP4 E2M1</td><td>4 位 S/E/M</td><td>名称本身不规定</td><td>仅元素 4 bit</td></tr>
+        <tr><td>MXFP4</td><td>E2M1</td><td>每 32 元素一个 E8M0 尺度，有限尺度为 2 的整数次幂</td><td>4+8/32=4.25 bit/元素</td></tr>
+        <tr><td>NVFP4</td><td>E2M1</td><td>每 16 元素一个 E4M3 尺度，另有全局 FP32 尺度</td><td>4.5+32/N bit/元素</td></tr>
+      </tbody></table></div>
+      <p>E4M3 尺度能表示 1.5 等非 2 次幂，较小的块也能更贴近局部幅度；代价是更多尺度存储。灵活并不等于所有数据上都必然更准。表中描述标准方案，具体硬件指令的可选块长和软件扩展应查对应版本规范。<a href="#ref-ocp">[9]</a></p>
+      <p>NVFP4 已用于推理，也有低精度预训练方案。训练配方可能加入 Random Hadamard Transform（RHT）来缓和离群值、二维权重尺度以及随机舍入；这些属于<strong>算法与配方</strong>，不是 E2M1 位格式的定义。当前 Transformer Engine 还支持权重按 16×16 二维块共享尺度，不能把一维的 4.5 bit 公式直接套给所有训练张量。<a href="#ref-nvtraining">[10]</a></p>
+
+      <h2 id="nf4">九、与正态分布有关的是 NF4，不是 NVFP4</h2>
+      <p>NF4 是 NormalFloat 4，来自 QLoRA。其思路是：如果权重大体集中在零附近、形状近似正态分布，就把有限的代表值更多地安排在常出现的区域。它借用了正态分布分位数的设计思想；<strong>并不是强制把权重变成正态分布，也不是把每个值存成一个概率。</strong><a href="#ref-qlora">[11]</a></p>
+      <p>NF4 中的 Normal 指正态分布，与前文浮点「正规数」（normal number）不是一个概念。NF4 的 4 位是 <strong>0～15 的码本索引</strong>，不拆成符号、指数和尾数。常用 bitsandbytes 实现的码本如下，显示值四舍五入到 6 位小数；实际转换使用更完整的常量：<a href="#ref-bnb">[12]</a></p>
+      <pre><code>索引 0～7：
+[-1.000000, -0.696193, -0.525073, -0.394917,
+ -0.284441, -0.184773, -0.091050,  0.000000]
+
+索引 8～15：
+[ 0.079580,  0.160930,  0.246112,  0.337915,
+  0.440710,  0.562617,  0.722957,  1.000000]</code></pre>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 348" role="img" aria-label="E2M1归一化刻度与NF4码本的15和16个代表值"><title>E2M1归一化刻度与NF4码本的15和16个代表值</title><text x="24" y="32" class="nf-title" text-anchor="start">同样 4 位，代表值的位置并不相同</text><text x="24" y="76" class="nf-label" text-anchor="start">E2M1 ÷ 6：仅归一化以比较刻度形状</text><line x1="75" y1="116" x2="785" y2="116" class="d-axis" /><circle cx="80.0000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="196.6667" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="255.0000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="313.3333" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="342.5000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="371.6667" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="400.8333" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="430.0000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="459.1667" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="488.3333" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="517.5000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="546.6667" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="605.0000" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="663.3333" cy="116" r="4.5" class="nf-blue-dot" /><circle cx="780.0000" cy="116" r="4.5" class="nf-blue-dot" /><line x1="80" y1="126" x2="80" y2="132" class="d-axis" /><text x="80" y="158" class="nf-muted" text-anchor="middle">-1</text><line x1="255.0" y1="126" x2="255.0" y2="132" class="d-axis" /><text x="255.0" y="158" class="nf-muted" text-anchor="middle">-0.5</text><line x1="430" y1="126" x2="430" y2="132" class="d-axis" /><text x="430" y="158" class="nf-muted" text-anchor="middle">0</text><line x1="605.0" y1="126" x2="605.0" y2="132" class="d-axis" /><text x="605.0" y="158" class="nf-muted" text-anchor="middle">0.5</text><line x1="780" y1="126" x2="780" y2="132" class="d-axis" /><text x="780" y="158" class="nf-muted" text-anchor="middle">1</text><text x="24" y="204" class="nf-label" text-anchor="start">NF4：按码本直接取值</text><line x1="75" y1="244" x2="785" y2="244" class="d-axis" /><circle cx="80.0000" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="186.3325" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="246.2244" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="291.7789" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="330.4455" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="365.3293" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="398.1325" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="430.0000" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="457.8531" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="486.3256" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="516.1393" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="548.2703" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="584.2484" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="626.9160" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="683.0349" cy="244" r="4.5" class="nf-orange-dot" /><circle cx="780.0000" cy="244" r="4.5" class="nf-orange-dot" /><line x1="80" y1="254" x2="80" y2="260" class="d-axis" /><text x="80" y="286" class="nf-muted" text-anchor="middle">-1</text><line x1="255.0" y1="254" x2="255.0" y2="260" class="d-axis" /><text x="255.0" y="286" class="nf-muted" text-anchor="middle">-0.5</text><line x1="430" y1="254" x2="430" y2="260" class="d-axis" /><text x="430" y="286" class="nf-muted" text-anchor="middle">0</text><line x1="605.0" y1="254" x2="605.0" y2="260" class="d-axis" /><text x="605.0" y="286" class="nf-muted" text-anchor="middle">0.5</text><line x1="780" y1="254" x2="780" y2="260" class="d-axis" /><text x="780" y="286" class="nf-muted" text-anchor="middle">1</text><text x="24" y="326" class="nf-muted" text-anchor="start">横轴：归一化后的代表值（无量纲）；只画不同的实数。</text></svg><figcaption>E2M1 的刻度由指数与尾数产生；NF4 的刻度由码本设计产生。E2M1 的正负零重合，NF4 有 16 个不同值。</figcaption></figure>
+      <p>码本的 [−1,1] 是归一化范围，实际权重值还要乘块尺度。注意码表有 7 个负值、一个零和 8 个正值，并非完全镜像对称。不能只画一条正态曲线，就声称每个码恰好等概率或所有权重上均方误差必然最优；实际权重分布以及分块 absmax 归一化都会影响效果。</p>
+      <h3>例子：0.5 怎样变成四位索引 1010？</h3>
+      <p>假设当前块最大绝对值 a=2，采用未再次量化的 absmax 尺度。先把 x=0.5 归一化：u=x/a=0.25；再在码本中找最近值。索引 10 对应 C[10]=0.24611230194568634，比相邻的 0.160930 和 0.337915 更近：</p>
+      <pre><code>原值：       x = 0.5
+块尺度：     a = 2
+归一化：     u = 0.5 / 2 = 0.25
+最近码本值： C[10] = 0.24611230194568634
+保存索引：   10 = 1010₂
+读取码本：   1010₂ → 索引 10 → C[10]
+反量化：     x̂ = 2 × C[10] = 0.4922246038913727
+误差：       x̂ − x ≈ −0.0077753961</code></pre>
+      <p><strong>同样的位串 <code>1010</code>，放进不同格式会读出不同的数。</strong>在 INT4 补码里是 −6，在 FP4 E2M1 里是 −1，在 NF4 里是码本索引 10，只有查表并乘尺度后才能还原原始量级。</p>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 330" role="img" aria-label="同一个1010位串在INT4、E2M1、NF4中的不同解释"><title>1010 的意义取决于格式</title>
+        <text x="24" y="34" class="nf-title">四个位相同，读法可以完全不同</text>
+        <rect x="24" y="94" width="168" height="168" rx="4" class="nf-neutral" /><text x="108" y="184" class="nf-digits" text-anchor="middle">1010</text>
+        <line x1="204" y1="178" x2="250" y2="178" class="nf-route" /><line x1="250" y1="98" x2="250" y2="258" class="nf-route" />
+        <line x1="250" y1="98" x2="286" y2="98" class="nf-route" /><line x1="250" y1="178" x2="286" y2="178" class="nf-route" /><line x1="250" y1="258" x2="286" y2="258" class="nf-route" />
+        <text x="308" y="89" class="nf-label">INT4 · 四位补码</text><text x="308" y="119" class="nf-muted">−8 + 2 = −6</text>
+        <text x="308" y="169" class="nf-label">FP4 E2M1 · 1 | 01 | 0</text><text x="308" y="199" class="nf-muted">负号 × 1 × 2⁰ = −1</text>
+        <text x="308" y="249" class="nf-label">NF4 · 无符号码本索引 10</text><text x="308" y="279" class="nf-muted">C[10] ≈ +0.246112</text>
+      </svg><figcaption>这里比较缩放前的解码值。位宽相同，不代表格式兼容；NF4 的索引不能当成有符号 INT4 数值。</figcaption></figure>
+      <h3>NF4 的分块和 double quantization 怎样省空间？</h3>
+      <p>如果每 64 个 NF4 索引共用一个 FP32 absmax，理想平均开销也是 4+32/64=4.5 bit/权重。QLoRA 的 double quantization 再把第一层尺度压成 8 位，并用第二层尺度描述它们。以每 256 个第一层尺度共用一个 FP32 二级尺度的方案为例：</p>
+      <div class="math-block">\[4+\frac{8}{64}+\frac{32}{64\times256}=4.126953125\quad\text{bit/weight}.\]</div>
+      <p>这个近似忽略全局 offset、对齐和其他元数据，也不包括激活、梯度和优化器状态。再量化尺度还会引入尺度误差，因此前面为了手算所用的精确 a=2，只代表未开启这一步的例子，或尺度恰好可还原的情况。</p>
+      <p>QLoRA 通常用 NF4 存放冻结的基础模型权重，计算时反量化到 BF16 等计算精度，再训练较小的 LoRA 适配器。double quantization 是进一步量化这些块尺度，降低元数据开销，不是把权重的 4 位神奇地再变成 2 位。NF4 的存储格式、scale 的编码和矩阵乘法的 compute dtype 是三个不同设置。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>INT4、NF4 与 NVFP4：四位数据代表什么</caption><thead><tr><th>方案</th><th>4 位的意义</th><th>还原路径</th><th>常见应用</th></tr></thead><tbody>
+        <tr><td>INT4 量化</td><td>整数 q，常见补码 −8～7</td><td>解补码，再算 s(q−z)</td><td>GPTQ / AWQ 等权重量化部署中的常见表示</td></tr>
+        <tr><td>NF4</td><td>无符号索引 j，范围 0～15</td><td>查固定码本 C[j]，再乘块尺度 a</td><td>bitsandbytes / QLoRA 的量化基座权重</td></tr>
+        <tr><td>NVFP4</td><td>E2M1 浮点值 q</td><td>解 S/E/M，再乘块尺度与全局尺度</td><td>受支持的块缩放 Tensor Core 推理与训练</td></tr>
+      </tbody></table></div>
+
+      <h2 id="compute">十、保存得低精度，不等于每一步都低精度计算</h2>
+      <p>两种误差要分开：一次格式转换丢掉的输入信息，以及运算中间结果反复舍入带来的误差。高精度累积能减少后者，却不能把前者找回来。现代 Tensor Core 常以低精度输入做乘法，再用更高精度累积；具体累积、分块归约与中间截断仍由指令、内核和设置决定。<a href="#ref-te">[2]</a></p>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 362" role="img" aria-label="FP16逐次舍入与FP32累积后转换的差异"><title>FP16逐次舍入与FP32累积后转换的差异</title><text x="24" y="32" class="nf-title" text-anchor="start">同样的输入，不同的中间舍入位置</text><text x="24" y="74" class="nf-label" text-anchor="start">每次存回 FP16</text><rect x="24" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="140" y="138" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="262" y1="130" x2="296" y2="130" class="nf-route" /><rect x="304" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="420" y="138" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="542" y1="130" x2="576" y2="130" class="nf-route" /><rect x="584" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="700" y="138" class="nf-digits" text-anchor="middle">2048</text><text x="24" y="190" class="nf-muted" text-anchor="start">2049 是中点，RNE 舍回 2048。</text><text x="24" y="226" class="nf-label" text-anchor="start">FP32 累积，最后转 FP16</text><rect x="24" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="140" y="290" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="262" y1="282" x2="296" y2="282" class="nf-route" /><rect x="304" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="420" y="290" class="nf-digits" text-anchor="middle">2049 + 1</text><line x1="542" y1="282" x2="576" y2="282" class="nf-route" /><rect x="584" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="700" y="290" class="nf-digits" text-anchor="middle">2050</text><text x="24" y="342" class="nf-muted" text-anchor="start">2050 可精确存入 FP16；只在最后转换。</text></svg><figcaption>这是演示舍入位置的串行加法例子；实际矩阵内核的归约次序与累积行为由具体实现决定。</figcaption></figure>
+      <p>做一个刻意简化、逐步舍入的 FP16 累加实验。2048 所在的正规区间步长为 2，因此：</p>
+      <pre><code>每次加完立即存回 FP16（RNE）：
+2048 + 1 = 2049 → 正好中点，舍入回 2048
+2048 + 1 = 2049 → 再次舍入回 2048
+最终结果：2048
+
+先用 FP32 累积，最后转 FP16：
+2048 + 1 + 1 = 2050
+2050 可以被 FP16 精确表示
+最终结果：2050</code></pre>
+      <p>这不是在声称所有 GEMM 都按这个顺序执行，而是在解释为何累积精度值得单独标注。融合乘加 FMA 还可以把乘法与加法合并后只舍入一次，与先舍入乘积再相加并不总相同。<a href="#ref-floating">[1]</a></p>
+      <h3>TF32 为什么通常不出现在模型文件的 dtype 里？</h3>
+      <p>TF32 是 NVIDIA Tensor Core 的计算模式：乘法输入保留 1 位符号、8 位指数、10 位尾数所对应的有效精度，通常以 FP32 张量为接口并使用 FP32 累积。不要把 1+8+10=19 理解为模型权重通常会按 19 bit 紧凑存盘。<a href="#ref-tf32">[13]</a></p>
+      <p>例如一个 FP32 输入 1.0001，在相应的 TF32 最近舍入输入近似中会变为 1，因为这一带的步长约为 0.0009765625；这次输入近似之后，再高精度累积也不会重新获得原来那 0.0001。TF32 的是否启用、具体路径和库设置需要单独确认，不能只看张量仍显示 <code>float32</code>。</p>
+      <p>FP8、NVFP4 的矩阵乘法同样要把尺度合并进数值恢复。两个块的点积若分别使用反量化尺度 s<sub>A</sub>、s<sub>B</sub>，则近似为 \(s_A s_B\sum_i q_{A,i}q_{B,i}\)。实际内核可融合尺度处理，而不必先在显存中物化整份高精度张量。这才把「怎样存」连接到了「怎样算」。</p>
+
+      <h2 id="usage">十一、常见用在哪里，应该看哪些条件</h2>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>常见用途是实践倾向，不是硬性限制；软件与硬件支持核对日期：2026-12-01</caption><thead><tr><th>类型 / 方案</th><th>常见用途</th><th>选择时真正要检查的事</th></tr></thead><tbody>
+        <tr><td>FP64</td><td>科学计算、数值验证、误差敏感算法</td><td>更大的有效精度与动态范围；吞吐取决于具体硬件。</td></tr>
+        <tr><td>FP32</td><td>通用计算、参考结果、高精度累积、部分优化器状态</td><td>它也会舍入，不能等同数学上的精确实数。</td></tr>
+        <tr><td>FP16</td><td>混合精度训练与推理</td><td>比 BF16 更细，但范围小；训练常配 loss scaling 缓解梯度下溢。</td></tr>
+        <tr><td>BF16</td><td>大模型训练、微调及推理</td><td>指数范围宽；能否用、是否更快仍取决于算子和硬件。</td></tr>
+        <tr><td>TF32</td><td>支持该模式的 NVIDIA GPU 上的 FP32 接口矩阵运算</td><td>是计算路径，不能拿它当权重存储压缩率。</td></tr>
+        <tr><td>INT8</td><td>量化推理、部分激活与权重路径</td><td>scale / 零点、校准质量、低精度内核与累积类型。</td></tr>
+        <tr><td>INT4</td><td>常见的权重量化、W4A16 等带宽受限推理路径</td><td>分组尺度、解包成本、是否原生计算，不能只看模型文件变小。</td></tr>
+        <tr><td>FP8</td><td>受支持硬件上的训练与推理，也可用于部分 KV Cache</td><td>明确 E4M3 / E5M2 变体、缩放粒度及溢出策略。</td></tr>
+        <tr><td>MXFP4 / NVFP4</td><td>支持块缩放低精度矩阵运算的硬件与软件栈</td><td>元素位宽之外，还要看块长、scale 格式、校准与训练配方。</td></tr>
+        <tr><td>NF4</td><td>bitsandbytes / QLoRA 的基础权重压缩与适配器微调</td><td>查表码本、块尺度与实际 compute dtype 分开检查。</td></tr>
+      </tbody></table></div>
+      <p>NVFP4 不应只被描述为推理格式。按此次核对的 Transformer Engine 2.21 支持矩阵，10.x Blackwell 支持完整 NVFP4 配方；12.x 为部分支持，前向可用，训练需要关闭 RHT 与 stochastic rounding。这是<strong>该软件版本的配方支持</strong>，不能扩展成所有库和所有算子的硬件定律。<a href="#ref-support">[14]</a></p>
+      <p>W4A16 意味着权重 4 位、激活 16 位；W8A8 意味着两类数据都使用 8 位表示。这些缩写通常还不足以告诉你是哪种编码、scale 粒度、累积精度或 KV Cache dtype。把这些字段补全，才能比较两个部署方案。</p>
+      <p>例如一个模型把权重从 BF16 换成 NVFP4，可能降低权重传输量并提高可用低精度内核的吞吐，但整体加速还受访存、矩阵形状、批量、KV Cache、通信以及未量化算子影响。评估需要同时测模型质量、真实峰值显存、延迟与吞吐。本站<a href="../inference/llm-precision-dataflow.html">从 48 字节模型出发：精度、量化与 KV Cache</a>进一步沿训练、生成和缓存追踪这些不同的 dtype。</p>
+      <p>再遇到一种新「精度」时，可以拿一个具体数走一遍：它的比特怎样分区，是否要查表，scale 放在哪里，反量化后得到什么，乘法与累积又用什么。这几步算清楚，一个名字背后的实际含义就清楚了。</p>
+
+      <section class="references-section" aria-label="参考资料"><h2>参考资料与版本边界</h2>
+        <p>基础范围由本文所列编码公式推导；转换例子经独立解码与程序核算。NVFP4 / NF4 的实现约定和使用场景参考以下一手资料。硬件与软件支持会随版本变化，本文核对于 2026-12-01。</p>
+        <ol class="reference-list">
+          <li id="ref-floating"><a href="https://docs.nvidia.com/cuda/floating-point/index.html">NVIDIA：Floating Point and IEEE 754</a><span>符号、带偏置指数、隐含前导位、舍入、FMA 与累积。</span></li>
+          <li id="ref-te"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/introduction/introduction.html">Transformer Engine：低精度训练导论</a><span>FP16 / BF16 / FP32 的字段与混合精度运算分工。</span></li>
+          <li id="ref-fp8"><a href="https://arxiv.org/abs/2209.05433">FP8 Formats for Deep Learning</a><span>E4M3、E5M2 的设计与特殊编码。</span></li>
+          <li id="ref-ptx"><a href="https://docs.nvidia.com/cuda/parallel-thread-execution/#alternate-floating-point-data-formats">PTX ISA：替代浮点格式</a><span>各类低精度格式的定义；应结合具体指令读取转换规则。</span></li>
+          <li id="ref-trt"><a href="https://docs.nvidia.com/deeplearning/tensorrt/latest/inference-library/work-with-quantized-types.html">TensorRT：Working with Quantized Types</a><span>INT8、INT4、FP8 与 FP4 的量化表示和推理用途。</span></li>
+          <li id="ref-fp4api"><a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/struct____nv__fp4__e2m1.html">CUDA Math API：__nv_fp4_e2m1</a><span>E2M1 的编码与无 Inf / NaN 属性。</span></li>
+          <li id="ref-nvfp4"><a href="https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/">NVIDIA：Introducing NVFP4</a><span>16 元素微块、E4M3 尺度与两级缩放。</span></li>
+          <li id="ref-te-nv"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/nvfp4/nvfp4.html">Transformer Engine：NVFP4</a><span>amax 尺度、训练配方、一维与二维尺度组织。</span></li>
+          <li id="ref-ocp"><a href="https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf">OCP Microscaling Formats（MX）v1.0</a><span>E2M1 的数值定义与 MXFP4 的 E8M0 块尺度。</span></li>
+          <li id="ref-nvtraining"><a href="https://arxiv.org/abs/2509.25149">Pretraining Large Language Models with NVFP4</a><span>NVFP4 预训练中的 RHT、随机舍入和高精度例外。</span></li>
+          <li id="ref-qlora"><a href="https://arxiv.org/abs/2305.14314">QLoRA: Efficient Finetuning of Quantized LLMs</a><span>NormalFloat4、双重量化与低秩适配器微调。</span></li>
+          <li id="ref-bnb"><a href="https://github.com/bitsandbytes-foundation/bitsandbytes/blob/main/bitsandbytes/functional.py">bitsandbytes：NF4 码本实现</a><span>16 个代表值与查表索引；显示精度与实际常量不同。</span></li>
+          <li id="ref-tf32"><a href="https://developer.nvidia.com/blog/accelerating-ai-training-with-tf32-tensor-cores/">NVIDIA：TF32 Tensor Cores</a><span>TF32 输入精度、FP32 接口与累积。</span></li>
+          <li id="ref-support"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/support_matrix.html">Transformer Engine：数据类型与硬件支持矩阵</a><span>此次核对的版本为 2.21，支持范围应随环境重新确认。</span></li>
+        </ol>
+      </section>
+    </section>
+    <section class="comments-section" id="comments" aria-label="Discussion"><div class="comments-header"><h2>Discussion</h2></div><div id="utterances-container" class="utterances-container"></div><noscript>请启用 JavaScript 后查看评论区。</noscript></section>
+  </article></main>
+  <footer class="site-footer"><span>© 2026 <a href="../../index.html">MOFANG</a></span></footer>
+  <script src="../../app.js?v=41"></script>
+  <script src="../../assets/precision-formats.js?v=1"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}],ignoredTags:['script','noscript','style','textarea','pre','code','option','svg'],throwOnError:false});"></script>
+</body>
+</html>

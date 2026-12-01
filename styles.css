@@ -1617,6 +1617,112 @@ body {
   margin: 0 auto;
 }
 
+/* Numeric formats: a quiet reading surface, with diagrams using the site palette. */
+html:has(body.precision-post) { font-size: 16px; }
+.precision-post .site-main { width: min(calc(100% - 48px), 980px); margin: 0 auto; padding: 0; }
+.precision-post .precision-article { max-width: 900px; margin: 0 auto; padding-top: 48px; }
+.precision-post .post-page-title { font-size: clamp(1.9rem, 3.6vw, 2.7rem); line-height: 1.45; letter-spacing: -.02em; }
+.precision-post .post-page-category { font-size: .85rem; letter-spacing: .08em; }
+.precision-post .post-lead { max-width: none; font-size: 1.12rem; line-height: 1.95; margin-top: 28px; }
+.precision-post .post-page-meta { font-size: .88rem; color: var(--text-soft); }
+.precision-post .post-page-content { font-size: 1.08rem; line-height: 1.95; }
+.precision-post .post-page-content > p { text-align: left; text-wrap: pretty; margin-bottom: 20px; }
+.precision-post .post-page-content h2 { font-size: 1.65rem; line-height: 1.5; margin-top: 60px; margin-bottom: 22px; scroll-margin-top: 100px; }
+.precision-post .post-page-content h3 { font-size: 1.24rem; line-height: 1.6; margin-top: 34px; margin-bottom: 16px; }
+.precision-post .post-page-content strong { color: var(--text); font-weight: 650; }
+.precision-post .precision-toc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 28px; margin: 36px 0 44px; padding: 24px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: .94rem; }
+.precision-post .precision-toc a { text-decoration: none; color: var(--text-soft); }
+.precision-post .precision-toc a:hover { color: var(--accent); }
+.precision-post .precision-table-wrap { max-width: 100%; overflow-x: auto; margin: 26px 0 28px; }
+.precision-post .precision-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: .92rem; line-height: 1.75; font-variant-numeric: tabular-nums; }
+.precision-post .precision-table caption { text-align: left; font-size: .9rem; color: var(--text-soft); margin-bottom: 12px; }
+.precision-post .precision-table th { color: var(--text); font-weight: 600; text-align: left; border-top: 1px solid var(--border); background: var(--surface-muted); }
+.precision-post .precision-table th, .precision-post .precision-table td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.precision-post .precision-table td:first-child { color: var(--text); min-width: 112px; }
+.precision-post .post-page-content pre { font-size: .91rem; line-height: 1.85; padding: 20px 22px; border-radius: 4px; margin: 24px 0; }
+.precision-post .math-block { max-width: 100%; overflow-x: auto; font-size: 1rem; padding: 14px 8px; }
+.precision-post .precision-details { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 15px 0; margin: 26px 0; }
+.precision-post .precision-details summary { cursor: pointer; color: var(--text); font-size: 1rem; }
+.precision-post .precision-figure { background: transparent; border: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 0; padding: 24px 0 18px; margin: 32px 0; }
+.precision-post .precision-figure svg { max-width: 840px; min-width: 640px; }
+.precision-post .precision-figure figcaption { text-align: left; font-size: .94rem; line-height: 1.85; }
+.precision-post .precision-figure .nf-title { fill: var(--text); font: 600 25px var(--font-sans); }
+.precision-post .precision-figure .nf-label { fill: var(--text); font: 20px var(--font-sans); }
+.precision-post .precision-figure .nf-muted { fill: var(--text-soft); font: 18px var(--font-sans); }
+.precision-post .precision-figure .nf-digits { fill: var(--text); font: 22px ui-monospace, Consolas, monospace; }
+.precision-post .precision-figure .nf-neutral { fill: var(--surface-muted); }
+.precision-post .precision-figure .nf-blue { fill: color-mix(in srgb, var(--hue-blue) 12%, var(--bg)); }
+.precision-post .precision-figure .nf-orange { fill: color-mix(in srgb, var(--hue-orange) 12%, var(--bg)); }
+.precision-post .precision-figure .nf-purple { fill: color-mix(in srgb, var(--hue-purple) 10%, var(--bg)); }
+.precision-post .precision-figure .nf-blue-dot { fill: var(--hue-blue); }
+.precision-post .precision-figure .nf-orange-dot { fill: var(--hue-orange); }
+.precision-post .precision-figure .nf-orange-text { fill: var(--hue-orange); font: 20px var(--font-sans); }
+.precision-post .precision-figure .nf-tick { stroke: var(--text-soft); stroke-width: 1.5; }
+.precision-post .precision-figure .nf-route { stroke: var(--text-soft); stroke-width: 1.5; fill: none; }
+.precision-post .references-section { font-size: .94rem; }
+.precision-post .reference-list li { margin-bottom: 14px; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .precision-post .site-main { width: calc(100% - 36px); }
+  .precision-post .precision-article { padding-top: 28px; }
+  .precision-post .post-page-content { font-size: 1rem; }
+  .precision-post .post-page-content h2 { font-size: 1.38rem; margin-top: 42px; }
+  .precision-post .post-lead { font-size: 1rem; }
+  .precision-post .precision-toc { grid-template-columns: 1fr; gap: 10px; }
+  .precision-post .post-page-content pre { padding: 16px; }
+}
+@media print {
+  .precision-post .precision-figure svg { min-width: 0; }
+  .precision-post .precision-figure, .precision-post .precision-table-wrap { break-inside: avoid; overflow: visible; }
+  .precision-post .precision-lab, .precision-post .comments-section, .precision-post .precision-toc { display: none; }
+}
+
+/* A compact, article-scoped floating-point encoder. */
+.precision-post .precision-lab {
+  margin: 30px 0 36px;
+  padding: 24px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.65;
+  min-width: 0;
+}
+.precision-post .pf-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.precision-post .pf-controls label { display: grid; gap: 7px; min-width: 0; font-size: 14px; color: var(--text-soft); }
+.precision-post .pf-controls input,
+.precision-post .pf-controls select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--input-bg); color: var(--text); font: inherit; font-size: 16px; line-height: 1.5; }
+.precision-post .pf-controls select { appearance: none; padding-right: 38px; }
+.precision-post .pf-select-wrap { position: relative; display: block; min-width: 0; }
+.precision-post .pf-chevron { position: absolute; right: 15px; top: 17px; width: 8px; height: 8px; transform: rotate(45deg); border-right: 1px solid var(--text-soft); border-bottom: 1px solid var(--text-soft); pointer-events: none; }
+.precision-post .pf-presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+.precision-post .pf-presets > span { font-size: 14px; color: var(--text-soft); margin-right: 4px; }
+.precision-post .pf-presets button { padding: 5px 12px; min-height: 36px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.precision-post .pf-presets button:hover { background: var(--surface-muted); border-color: var(--text-soft); }
+.precision-post .pf-presets button:focus-visible,
+.precision-post .pf-controls input:focus-visible,
+.precision-post .pf-controls select:focus-visible { outline: 2px solid var(--hue-blue); outline-offset: 3px; }
+.precision-post .precision-lab .pf-note { color: var(--text-soft); font-size: 14px; line-height: 1.75; margin: 14px 0 0; overflow-wrap: anywhere; }
+.precision-post .pf-bits { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 18px; }
+.precision-post .pf-bit-group { min-width: 90px; max-width: 100%; flex-basis: 0; padding: 12px 14px; background: var(--surface-muted); }
+.precision-post .pf-bit-title { display: block; font-size: 14px; color: var(--text-soft); }
+.precision-post .pf-bit-digits { display: block; margin-top: 7px; color: var(--text); font: 19px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; letter-spacing: .045em; overflow-wrap: anywhere; }
+.precision-post .pf-exponent { background: color-mix(in srgb, var(--hue-blue) 10%, var(--bg)); }
+.precision-post .pf-fraction { background: color-mix(in srgb, var(--hue-orange) 10%, var(--bg)); }
+.precision-post .precision-lab .pf-equation { font-size: 16px; line-height: 1.75; margin: 0 0 18px; overflow-wrap: anywhere; }
+.precision-post .pf-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin: 0; }
+.precision-post .pf-results dt { font-size: 14px; color: var(--text-soft); }
+.precision-post .pf-results dd { margin: 5px 0 0; color: var(--text); font-size: 19px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.precision-post .precision-lab .pf-state { font-size: 14px; margin: 16px 0 0; line-height: 1.75; }
+.precision-post .precision-lab .pf-alert { padding: 12px 0; font-size: 16px; color: var(--hue-orange); }
+.precision-post .precision-lab .pf-policy { padding-top: 14px; border-top: 1px solid var(--border); }
+@media (max-width: 520px) {
+  .precision-post .pf-controls { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .precision-post .pf-bit-group { min-width: 70px; padding: 10px; }
+  .precision-post .pf-bit-digits { font-size: 17px; letter-spacing: 0; }
+  .precision-post .pf-results { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .precision-post .pf-presets button { min-height: 42px; }
+}
+
 /* Mooncake architecture plates use a quieter, editorial diagram language. */
 /* The source-analysis series uses flat, print-like plates in both themes. */
 .mooncake-post .diagram-figure.mc-diagram {
