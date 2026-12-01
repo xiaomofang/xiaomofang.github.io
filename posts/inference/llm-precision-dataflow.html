@@ -22,7 +22,7 @@
 <div class="header-actions"><nav class="site-nav"><a href="../../index.html">返回博客</a></nav><button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换明暗主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button></div>
 </div></header>
 <main class="site-main"><div class="tf-layout">
-<aside class="tf-rail" aria-label="文章目录"><details open><summary>文章目录</summary><ol><li><a href="#toy"><span>01</span>算出第一个「猫」</a></li><li><a href="#training"><span>02</span>权重更新与文件</a></li><li><a href="#generation"><span>03</span>两次生成的缓存</a></li><li><a href="#kv-precision"><span>04</span>压缩 KV 的后果</a></li><li><a href="#formats"><span>05</span>编码、乘法与累加</a></li><li><a href="#kernel"><span>06</span>72 MiB 与 8 MiB</a></li><li><a href="#adapt"><span>07</span>算一次低比特训练</a></li><li><a href="#inkling"><span>08</span>读懂真实模型配置</a></li><li><a href="#budget"><span>09</span>放大到实际负载</a></li><li><a href="#reproduce"><span>10</span>下载与复现</a></li></ol></details></aside>
+<aside class="tf-rail" aria-label="文章目录"><details open><summary>文章目录</summary><ol><li><a href="#toy"><span>01</span>算出第一个「猫」</a></li><li><a href="#training"><span>02</span>权重更新与文件</a></li><li><a href="#generation"><span>03</span>两次生成的缓存</a></li><li><a href="#kv-precision"><span>04</span>压缩 KV 的后果</a></li><li><a href="#formats"><span>05</span>编码、乘法与累加</a></li><li><a href="#kernel"><span>06</span>72 MiB 与 8 MiB</a></li><li><a href="#adapt"><span>07</span>算一次低比特训练</a></li><li><a href="#inkling"><span>08</span>读懂真实模型配置</a></li><li><a href="#budget"><span>09</span>放大到实际负载</a></li><li><a href="#reproduce"><span>10</span>下载与复现</a></li><li><a href="#appendices"><span>11</span>推导附录</a></li></ol></details></aside>
 <article class="post-page transformer-article quant-article">
 <header class="post-page-header">
 <p class="post-page-category">INFERENCE · 精度、量化与数据流</p>
@@ -50,16 +50,22 @@
 <div class="math-block">\[X=\begin{bmatrix}1&amp;0\\0&amp;1\end{bmatrix},\qquad Q=XW_Q,\quad K=XW_K,\quad V=XW_V.\]</div>
 <p>Q、K、V 各有两行，分别对应「我」「爱」两个输入位置。当前位置用自己的 query 去和可见位置的 key 算匹配分数，再把分数变成注意力权重；value 则提供实际被加权混合的内容。三个矩阵分别参与这三个向量的生成。</p>
 <p>因为三个投影都是单位矩阵，此时 Q、K、V 的数值恰好都等于 X。<strong>它们是本次输入计算出来的激活，不是新训练出来的权重。</strong> 换一句输入，X 和这些结果会变；那几张投影矩阵可以保持不变。</p>
-<p>把计算暂停在「爱」这个位置。它的 query 是 <code>[0, 1]</code>，能访问「我」和「爱」两个位置的 key。点积分别为 0 和 1，除以头维度的平方根 \(\sqrt{2}\)，得到：</p>
-<div class="math-block">\[s=[0,0.7071],\qquad a=\operatorname{softmax}(s)\approx[0.3302,0.6698].\]</div>
+<p>把计算暂停在「爱」这个位置。它的 query 是 <code>[0, 1]</code>，能访问「我」和「爱」两个位置的 key。点积是把对应分量相乘再相加：</p>
+<div class="math-block">\[\begin{aligned}
+[0,1]\cdot[1,0]&amp;=0\times1+1\times0=0,\\
+[0,1]\cdot[0,1]&amp;=0\times0+1\times1=1.
+\end{aligned}\]</div>
+<p>这里每个 query、key 各有两个分量，所以头维度 \(d_k=2\)，点积分数除以 \(\sqrt{d_k}=\sqrt2\) 后约为 <code>[0, 0.7071]</code>。这一步控制分数的尺度。接着做 softmax，先取指数，得到约 <code>[1, 2.0281]</code>，再各自除以两者之和 3.0281，把分数变成合计为 1 的比例：</p>
+<div class="math-block">\[a\approx\frac{[1,2.0281]}{3.0281}\approx[0.3302,0.6698].\]</div>
 <p>这两个权重的意思是：从第一个 V 取约 33%，从第二个 V 取约 67%。因此 attention 输出为：</p>
 <div class="math-block">\[h=0.3302[1,0]+0.6698[0,1]\approx[0.3302,0.6698].\]</div>
 <p>这个加权求和的结果就叫 h：它是「爱」这个位置结合了可见上下文后，在本次前向中算出的<strong>二维激活向量</strong>。写成 \(h=[h_0,h_1]\)，只是给两个分量起名字；此时 \(h_0\approx0.3302\)，\(h_1\approx0.6698\)。下标 0、1 表示特征坐标，不是 token 的编号，也不表示两个词的概率。</p>
+<p>这里的 h 只取了一个位置，形状是 1×2。把 T 个位置的结果叠起来才得到 T×2 的 H。输入越长，H 的行数越多，每行仍是两个数。头维度与主干宽度的区别见<a href="#appendix-shapes">附录 B</a>。</p>
 <p>注意力权重与 h 这次恰好具有相同的两个数，是因为两行 V 恰好为 <code>[1,0]</code>、<code>[0,1]</code>。一般情况下，它们并不相同，h 的分量也不要求和为 1。沿着计算看，<strong>W_Q、W_K 影响混合比例，W_V 影响被混合的内容，它们共同决定 h。</strong></p>
 <h3 id="toy-output-projection">1.2 U 从哪里来，又怎样把 h 变成词表分数</h3>
 <p>现在有了 h，再看模型末尾的 U 就容易了。二维 h 需要变成三个候选词的分数，所以这里安排一张两行、三列的矩阵：</p>
 <div class="math-block">\[U=\begin{bmatrix}0&amp;1&amp;0\\0&amp;0&amp;w\end{bmatrix},\qquad w_{\mathrm{initial}}=1.\]</div>
-<p>这个具体取值是为了让计算容易展开而人为设定的。本文只让 w 参与训练，其他元素冻结；它不是一次完整大模型训练自然得到的结果。在这个小模型里，U 与 QKV 投影是不同的参数矩阵：QKV 投影用于计算注意力，U 用于给最终词表打分。</p>
+<p>这些初始值是为了方便手算而设定的。本文只训练右下角的 w，其余元素冻结。常规全量预训练中，词表投影通常整张参与训练，初始为零的元素也可以改变。在这个小模型里，QKV 投影用于计算注意力，末尾的 U 用于给词表打分，各有自己的参数。</p>
 <p>用一个 \(1\times2\) 的 h 乘上 \(2\times3\) 的 U，会得到 \(1\times3\) 的输出。U 的三列依次对应「我、爱、猫」，把乘法逐列展开：</p>
 <div class="math-block">\[\begin{aligned}z_{\text{我}}&amp;=h_0\times0+h_1\times0=0,\\z_{\text{爱}}&amp;=h_0\times1+h_1\times0=h_0,\\z_{\text{猫}}&amp;=h_0\times0+h_1\times w=wh_1.\end{aligned}\]</div>
 <p>这三个尚未归一化的分数就是 logits。于是，前面的运算可以写成：</p>
@@ -77,14 +83,19 @@
 <section class="tf-chapter" id="training"><h2>2 训练究竟改了什么，文件里又留下什么</h2>
 <p>现在给这台模型一个训练样本：「我爱猫」。输入是「我爱」，对应的下一 token 目标是「爱猫」。第一位置应该预测「爱」，第二位置应该预测「猫」。这叫移位的自回归目标。训练时这些输入已经给定，因果 mask 保证每个位置只看允许的前缀；计算可以并行，不需要等待模型先采样出「爱」。</p>
 <h3>2.1 从目标概率，算到一次权重更新</h3>
-<p>在「我」的位置，唯一可见的 V 是 <code>[1,0]</code>，于是 h=<code>[1,0]</code>，logits=<code>[0,1,0]</code>，正确目标「爱」的概率约为 0.5761。「爱」的位置，我们刚算出正确目标「猫」的概率约为 0.4497。</p>
-<p>对两位置取平均交叉熵：</p>
-<div class="math-block">\[L=\frac{-\ln(0.5761)-\ln(0.4497)}{2}\approx0.67536.\]</div>
-<p>我们只更新 U 里的 w。它控制「猫」的 logit：\(z_{\text{猫}}=wh_1\)。softmax 加交叉熵对这个 logit 的梯度是 \(p_{\text{猫}}-1\)，再乘上 h 的第二分量，并计入两位置平均：</p>
-<div class="math-block">\[\frac{\partial L}{\partial w}=\frac12(0.449652-1)\times0.669762\approx-0.184301.\]</div>
-<p>第一位置的 h 第二分量为 0，所以它对 w 的梯度贡献为 0。取学习率 0.5，做一次 SGD：</p>
+<p>在「我」的位置，因果注意力只允许看自己。单个分数做 softmax 的结果是 1，因此 \(h=1\times V_{\text{我}}=[1,0]\)。乘 U 得到 logits <code>[0,1,0]</code>，正确目标「爱」的概率约为 0.576117。「爱」的位置，正确目标「猫」的概率约为 0.449652。</p>
+<p>一个位置的交叉熵是正确目标概率的负对数，给它的概率越高，损失就越小。本文的训练损失 L 是两个位置的交叉熵平均值。代入当前 \(w=1\) 下的概率：</p>
+<div class="math-block">\[L(1)\approx\frac{-\ln(0.576117)-\ln(0.449652)}{2}\approx0.67536.\]</div>
+<p>当 w 改变时，猫的 logit \(wh_1\) 会变，softmax 概率和损失 \(L(w)\) 也可能跟着变。反向传播计算的是<strong>这同一个损失函数对 w 的变化率</strong>。每个位置先算自己的梯度 \((p_{\text{猫}}-y_{\text{猫}})h_1\)，其中 \(y_{\text{猫}}\) 在目标为「猫」时等于 1，否则等于 0。两位置的梯度按损失的定义取平均：</p>
+<div class="math-block">\[\begin{aligned}
+g_{\text{我位置}}&amp;\approx(0.211942-0)\times 0=0,\\
+g_{\text{爱位置}}&amp;\approx(0.449652-1)\times0.669762=-0.368602,\\
+\frac{\partial L}{\partial w}&amp;\approx\frac{0-0.368602}{2}=-0.184301.
+\end{aligned}\]</div>
+<p>第一位置对猫的 logit 有梯度，但 \(h_1=0\)，所以改变 w 无法改变这个位置的分数。完整求导和 \(h_1\neq0\) 的算例见<a href="#appendix-training">附录 A</a>。SGD 拿到平均梯度后，用学习率 0.5 更新 w：</p>
 <div class="math-block">\[w_{\mathrm{new}}=1-0.5\times(-0.184301)\approx1.0921504.\]</div>
-<p><strong>训练产物已经很具体了：U 最后一个数从 1 变成约 1.09215。</strong> 用新权重重算，平均损失从约 0.67536 降到 0.65862。虽然刚才已经选对「猫」，它的概率还不到一半，交叉熵仍会推动正确目标的概率提高。完整训练会把链式法则继续传过 attention 和各个投影，更新更多参数。</p>
+<p><strong>U 的右下角从 1 变成约 1.09215。</strong> 为检查这一步的效果，我们额外用新权重和同一条样本重算，平均损失从约 0.67536 降到 0.65862。虽然之前已经选对「猫」，训练仍会推动模型提高正确目标的概率。</p>
+<p>真实模型的一批训练数据会先跑过全部层，再算损失。反向传播沿计算图求出 U、各层 QKV、FFN、embedding 等可训练参数各自的梯度，由优化器更新。在最简单的循环里，更新后就取下一批真实 token，从第一层重新前向。同一批数据更新后的损失复算，是这里用来验证结果的额外步骤。<a href="https://docs.pytorch.org/tutorials/beginner/basics/optimization_tutorial.html#full-implementation">PyTorch 训练循环示例</a></p>
 <h3>2.2 为什么训练过程中会同时出现几种精度</h3>
 <p>在这个算例里，我们用足够精细的数值保存更新。假如当前权重只能停在 1、1.25、1.5 这些格点，每次约 0.09 的更新若立即舍回格点，就可能又回到 1。接下来重复同样的动作，仍然停在 1。</p>
 <p>实际训练因此要分别考虑：做矩阵乘法的参数副本、保存更新的参数状态、梯度、优化器状态，是否需要不同格式。一个常见选择是让大量矩阵运算用 BF16，某些归约和更新状态用 FP32。具体是否保留独立 FP32 主权重、梯度怎样累积，并无一个覆盖所有框架的固定答案。<a href="https://docs.nvidia.com/megatron-core/developer-guide/0.20.0/user-guide/features/megatron_fsdp.html" target="_blank" rel="noopener noreferrer">Megatron-FSDP 就把这些精度分开配置</a>。</p>
@@ -111,8 +122,9 @@
 刚选出的「猫」：还没有它自己的 K/V</code></pre>
 <p>这个时间差很重要。刚才处理的是「我爱」，「猫」是处理完之后才选出来的。要得到「猫」自己的 K/V，必须再把它作为输入运行一次。</p>
 <h3>3.2 Decode：新 query 读取旧内容</h3>
-<p>现在输入 ID=2，也就是「猫」。embedding=<code>[1,1]</code>。三个单位投影给出新的 Q、K、V 都为 <code>[1,1]</code>。把新 K/V 追加到位置 2，当前 Q 要面对三行 K：</p>
+<p>现在输入 ID=2，也就是「猫」。embedding=<code>[1,1]</code>。三个单位投影给出这个位置的 q、k、v，都为 <code>[1,1]</code>。把新的 k 和 v 追加到位置 2，当前 q 要面对三行 K：</p>
 <div class="math-block">\[q=[1,1],\quad K=V=\begin{bmatrix}1&amp;0\\0&amp;1\\1&amp;1\end{bmatrix}.\]</div>
+<p><strong>这里的 \(K=V\) 来自教学设定 \(W_K=W_V=I\)。</strong> 在常见的自注意力里，同一份输入分别经过 \(W_K\) 和 \(W_V\)，两套权重独立学习，结果的形状可以一样，数值通常不同。K 与 q 做点积，决定各位置分到多少注意力；V 提供按这个比例混合的内容。这一步有 1 个 query 和 3 个 key，所以注意力分数的逻辑形状是 1×3。</p>
 <p>点积为 <code>[1,1,2]</code>，除以 \(\sqrt2\) 后得到 <code>[0.7071,0.7071,1.4142]</code>，attention 权重约为 <code>[0.2483,0.2483,0.5035]</code>。对三行 V 加权：</p>
 <div class="math-block">\[h\approx0.2483[1,0]+0.2483[0,1]+0.5035[1,1]=[0.7517,0.7517].\]</div>
 <p>再乘 U，logits 约为 <code>[0,0.7517,0.8222]</code>，贪心选择又得到「猫」。现在已生成两个 token，但缓存里只有输入过模型的三个位置「我、爱、猫」；第二个输出「猫」要到下次前向才有自己的缓存槽。</p>
@@ -290,6 +302,85 @@ unembed.weight
 <p>也可以直接查看 <a href="../../assets/llm-precision-dataflow/checkpoint.meta.json">48 字节模型的张量描述</a>、下载 <a href="../../assets/llm-precision-dataflow/checkpoint.bin" download>BF16 权重载荷</a>，或对照 <a href="../../assets/llm-precision-dataflow/toy_results.json">完整计算结果</a>。它们是教学文件，不是能直接交给 Transformers 部署的正式模型包。</p>
 <p>正文的工程链接对应具体事实；SGLang 的缓存路径固定到所列 commit。本文的小模型使用 INT4 说明编码，工程实例使用 FP8，二者用来解释相同的读写边界，并不声称具有相同的数值网格或硬件指令。</p>
 <p>继续深入可读本站的<a href="llm-quantization-guide.html">量化算法与工具全景</a>、<a href="flash-attention-deep-dive.html">FlashAttention</a>、<a href="../basic/attention-mechanism-evolution-mha-mqa-gqa-mla.html">不同注意力缓存结构</a>。工具能力核对至 2026 年 11 月 30 日，复现真实部署时还需固定模型版本、引擎和硬件。</p>
+</section>
+
+<section class="tf-chapter" id="appendices">
+<h2>推导附录</h2>
+<p>展开标题即可回顾训练求导，或对照模型配置检查张量形状。</p>
+<details class="precision-appendix" id="appendix-training">
+<summary>附录 A · 从交叉熵到一次权重更新</summary>
+<h3>损失是随参数变化的函数</h3>
+<p>0.67536 是初始 w=1 时算出的损失。要看到它如何随 w 变化，先固定两行隐藏向量，记第二行为 \(h=[a,b]\)，其中 \(a\approx0.33023845\)、\(b\approx0.66976155\)。第一位置的损失不受 w 影响，记为 \(C=-\ln p_{\text{爱}}=\ln(2+e)-1\)。第二位置的 logits 是 \([0,a,bw]\)，所以平均损失可以写成 w 的函数。</p>
+<div class="math-block">\[\begin{aligned}Z(w)&amp;=1+e^a+e^{bw},\\L(w)&amp;=\frac{C+\ln Z(w)-bw}{2}.\end{aligned}\]</div>
+<p>自动微分沿着「w → logits → 概率 → 损失」的依赖关系求导。\(L(1)\) 给出当前损失有多大，\(L'(1)\) 给出 w 在当前点稍微变化时，损失变化得有多快。</p>
+<p>现在 w 出现在表达式里，就能直接检查它与损失的关系。使用未截断的 a、b 计算，\(L(1)\approx0.675363\)，把 w 增加 0.001 后，\(L(1.001)\approx0.675178\)，减少约 0.0001843。梯度 \(L'(1)\approx-0.184301\) 描述的正是当前位置的局部变化率：</p>
+<div class="math-block">\[L(1+\Delta w)-L(1)\approx L'(1)\,\Delta w.\]</div>
+<p>这是一阶近似。下一次训练前向会用更新后的参数重新计算损失。</p>
+<h3>为什么目标词减 1，其他词减 0</h3>
+<p>用 y 表示目标分布，避免与 attention 的 query 混淆。交叉熵为 \(H(y,p)=-\sum_j y_j\ln p_j\)。硬标签只在目标词 c 上取 1，所以单位置损失简化为 \(-\ln p_c\)。最大化已知目标的条件概率乘积，等价于最小化这些负对数之和；本文再按两个位置平均。更完整的概率解释见<a href="../basic/cross-entropy-hard-label-soft-distillation.html">交叉熵、硬标签与软标签</a>。</p>
+<p>令 \(Z=\sum_k e^{z_k}\)，softmax 给出 \(p_j=e^{z_j}/Z\)。代入单位置损失，用 \(\ln(a/b)=\ln a-\ln b\) 拆开，再用 \(\ln(e^{z_c})=z_c\) 化简。</p>
+<div class="math-block">\[\begin{aligned}
+\ell&amp;=-\ln\frac{e^{z_c}}{Z}\\
+&amp;=-\bigl(\ln e^{z_c}-\ln Z\bigr)\\
+&amp;=\ln Z-z_c.
+\end{aligned}\]</div>
+<p>对任意一个词的 logit \(z_j\) 求导时，其他 logits 固定。对 \(\ln Z\) 用链式法则，得到下面的第一项。</p>
+<div class="math-block">\[\begin{aligned}\frac{\partial\ell}{\partial z_j}&amp;=\frac{1}{Z}\frac{\partial Z}{\partial z_j}-\frac{\partial z_c}{\partial z_j}\\&amp;=\frac{e^{z_j}}{Z}-y_j=p_j-y_j.\end{aligned}\]</div>
+<p>逐项看，Z 中只有第 j 个指数项依赖当前求导的 logit，所以导数为 \(e^{z_j}\)。目标项 \(z_c\) 则只有在 j=c 时对自己求导为 1，其余为 0。这正好对应硬标签里的目标指示值 \(y_j\)。</p>
+<p>第一位置的目标是「爱」，猫 logit 的梯度为 \(p_{\text{猫}}-0\)。第二位置目标是「猫」，对应 \(p_{\text{猫}}-1\)。即使猫不是目标，它的分数仍通过 softmax 分母影响目标概率。</p>
+<h3>梯度如何走到 w，SGD 又做了哪一步</h3>
+<p>本例 w 只出现在词表投影，固定的 h 不依赖它。由 \(z_{\text{猫}}=wh_1\)，链式法则给出每个位置 r 的贡献：</p>
+<div class="math-block">\[g_r=\frac{\partial\ell_r}{\partial w}=\bigl(p_{\text{猫}}^{(r)}-y_{\text{猫}}^{(r)}\bigr)h_1^{(r)}.\]</div>
+<p>这里上标 r 区分输入位置，下标 1 是隐藏向量的第二个特征坐标。两位置平均损失的梯度为 \((g_1+g_2)/2\)。原例第一位置贡献为 0，是因为这个特征坐标为 0，并不是它的猫 logit 梯度为 0。</p>
+<p>若把损失定义成两项之和，梯度也求和。同样学习率下，用总和的更新幅度是用平均值的两倍。</p>
+<p>反向传播计算上述梯度。SGD 把梯度乘上学习率，再从当前参数中减去。</p>
+<div class="math-block">\[w_{\mathrm{new}}=w-\eta\frac{\partial L}{\partial w}.\]</div>
+<p>原例梯度为负，表示在当前位置稍微增加 w 会降低损失。SGD 减去负数，使 w 增加。学习率 \(\eta&gt;0\) 决定走多远，步长过大时，实际变化可能偏离这个局部估计。</p>
+<h3>如果第一位置的第二分量是 −0.1</h3>
+<p>另做一个只看词表投影的算例。直接给第一行设定 \(h=[1,-0.1]\)，第二行仍取正文的 \([a,b]\)，两行目标保持「爱、猫」。</p>
+<p>w=1 时，第一行 logits 变为 \([0,1,-0.1]\)。用这组新分数重新计算猫的概率，再乘以 \(h_1\)。</p>
+<div class="math-block">\[\begin{aligned}p_{\text{猫}}^{(1)}&amp;=\frac{e^{-0.1}}{1+e^1+e^{-0.1}}\approx0.195720,\\g_1&amp;=(0.195720-0)(-0.1)\approx-0.019572.\end{aligned}\]</div>
+<p>第二位置的未平均贡献仍为 \(g_2\approx-0.368602\)。两项取平均后，再用学习率 0.5 更新。</p>
+<div class="math-block">\[\begin{aligned}\frac{\partial L}{\partial w}&amp;\approx-0.1940869,\\w_{\mathrm{new}}&amp;\approx1-0.5(-0.1940869)\\&amp;\approx1.0970434.\end{aligned}\]</div>
+<p>第一位置虽然不以猫为目标，贡献也可以是负的：这里 h 的第二分量为负，增大 w 恰好会降低那个错误的猫 logit。方向由整条链式法则决定，不能只看目标词是否为猫。</p>
+</details>
+<details class="precision-appendix" id="appendix-shapes">
+<summary>附录 B · 从二维算例到真实模型的维度</summary>
+<h3>输入变长时，哪一维会变化</h3>
+<p>沿用正文的行向量约定，暂时省略 batch 轴。<strong>位置轴回答「有多少个位置」，宽度轴回答「每个位置有多少个分量」</strong>。「我爱」的 X 是 2×2：两行对应两个位置，每行包含两个分量。一个位置的输出 h 是 1×2，把 T 个位置的输出排起来，H 才是 T×2；上下文增长主要增加行数，不会把每一行的宽度从 2 改成 3。</p>
+<p>因此，缓存里的「位置 2」是从零计数的第三行，不是向量的第二或第三个分量。输入第一个「猫」后，缓存从两行变成三行，各行依然有两个数。生成了多少 token、已经缓存多少位置、每行有多宽，是三个可以分别计数的量。</p>
+
+<p>用一个注意力头说明形状。\(L_q\) 是 query 位置数，\(L_k\) 是 key 位置数。Q 与 K 要做点积，因此每头宽度同为 \(d_k\)。V 提供被混合的向量，每头宽度 \(d_v\) 可以单独设定。</p>
+<div class="math-block">\[\begin{aligned}
+Q &amp;\in \mathbb R^{L_q\times d_k},\\
+K &amp;\in \mathbb R^{L_k\times d_k},\\
+V &amp;\in \mathbb R^{L_k\times d_v}.
+\end{aligned}\]</div>
+<div class="math-block">\[\begin{aligned}
+A &amp;=\operatorname{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}+M\right),\\
+A &amp;\in\mathbb R^{L_q\times L_k},\qquad AV\in\mathbb R^{L_q\times d_v}.
+\end{aligned}\]</div>
+<p>M 是遮蔽不允许访问位置的 mask。一次性 prefill 两个 token 时，算例的分数矩阵是 2×2；第一行不能看第二个位置。decode 输入第一个「猫」时，只有一个新 query，却有三行 K/V，所以 A 是 1×3，乘 3×2 的 V 后得到 1×2 的 h。注意力矩阵的长度轴可以增长，输出向量仍保留 \(d_v\) 个分量。</p>
+<p>A 的每一行对应一个 query，每一列对应一个 key 位置；被 mask 的位置权重为零，softmax 沿 key 轴分配其余权重。分块 prefill 若带有历史缓存，query 行数是本次输入块长度，key 行数还包含历史，所以 prefill 的分数矩阵也不总是方阵。多头会额外增加头轴，而不是把头编号当成序列位置。</p>
+
+<h3>为什么缩放系数里有平方根</h3>
+<p>理想化地假设 q、k 各分量均值为 0、方差为 1，q 与 k 独立，且不同坐标的乘积互不相关。每一项 \(q_i k_i\) 的方差就是 1，\(d_k\) 项相加，方差就累加到 \(d_k\)。而随机变量除以一个常数，方差会除以这个常数的平方。</p>
+<div class="math-block">\[\begin{aligned}
+\operatorname{Var}(q\cdot k)&amp;=d_k,\\
+\operatorname{Var}\!\left(\frac{q\cdot k}{\sqrt{d_k}}\right)&amp;=\frac{d_k}{d_k}=1.
+\end{aligned}\]</div>
+<p>这个推导解释了为什么模型用固定的 \(\sqrt{d_k}\) 控制点积的尺度。真实激活的方差还取决于各维的分布和相关性，某次输入得到的一行分数也无需满足方差为 1。随后做的 softmax 才把分数变成比例。<a href="https://arxiv.org/html/1706.03762v7#S3.SS2.SSS1">原始 Transformer 论文 §3.2.1</a></p>
+
+<h3>主干宽度、每头宽度与词表投影</h3>
+<p>常见 Transformer 的 embedding 直接给出 \(d_{\mathrm{model}}\) 维向量，在配置里通常叫 <code>hidden_size</code>。每个 Block 的主干输入与输出都保持这个宽度。注意力内部可以采用另一种宽度。设 query 头数为 \(h_Q\)，KV 头数为 \(h_{KV}\)，常见 GQA 的投影矩阵按行向量写法有以下形状。</p>
+<div class="math-block">\[\begin{aligned}W_Q&amp;\in\mathbb R^{d_{\mathrm{model}}\times(h_Qd_k)},\\W_K&amp;\in\mathbb R^{d_{\mathrm{model}}\times(h_{KV}d_k)},\\W_V&amp;\in\mathbb R^{d_{\mathrm{model}}\times(h_{KV}d_v)}.\end{aligned}\]</div>
+<p>多个 query 头可共享同一组 K/V。各 query 头产生一个 \(d_v\) 维结果，拼接后经 \(W_O\in\mathbb R^{(h_Qd_v)\times d_{\mathrm{model}}}\) 投回主干宽度，便于残差相加。<strong>attention 的 \(W_O\) 与词表投影 U 是不同的矩阵</strong>：经过后续层后，U 才把最终隐藏向量映射为词表 logits。</p>
+<p>这些式子描述数学上的行向量乘法。实现可以先一次性投影全部头，再 reshape、交换轴顺序；某些框架还把线性层权重存成「输出维×输入维」，计算时取转置。因此核对代码里的 shape 时，要同时看乘法方向，不能只拿文件中的两项尺寸与本文逐项对号。</p>
+
+<p><code>4096 ÷ 32 = 128</code> 是把总 query 宽度设为主干宽度的一种常见设计。也可以像 Inkling 2 Mini 一样，显式配置主干 2304、24 个 Q 头、8 个 KV 头、每头 128 维。Q 投影由此将 T×2304 映射为 T×3072，K 和 V 的投影输出各为 T×1024。每三个 Q 头使用一组 K 和 V。这里列的是三路投影的形状，Inkling 在 K/V 投影后还有短卷积等处理。<a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini/blob/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9/config.json">Mini 配置</a> · <a href="https://github.com/huggingface/transformers/blob/430050f6f71195b76004b5d61bbb446ec0508fb3/src/transformers/models/inkling2_loop/modeling_inkling2_loop.py#L462-L564">Transformers 实现</a></p>
+
+<p>算例的 U 是 2×3。真实 LM Head 的逻辑形状通常是 \(d_{\mathrm{model}}\times|\mathcal V|\)。它的参数可以独立存放，也可以与 embedding 共享，此时行向量写法下 \(U=E^\top\)。两种设计都能随模型的其他参数一起训练。</p>
+</details>
 </section>
 
 </section>
