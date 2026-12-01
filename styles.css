@@ -1618,6 +1618,49 @@ body {
 }
 
 /* Mooncake architecture plates use a quieter, editorial diagram language. */
+/* The source-analysis series uses flat, print-like plates in both themes. */
+.mooncake-post .diagram-figure.mc-diagram {
+  background: var(--bg);
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 24px 0 18px;
+  margin: 32px 0 38px;
+  box-shadow: none;
+}
+.mooncake-post .diagram-figure.mc-diagram svg {
+  max-width: 840px;
+  min-width: 760px;
+  overflow: visible;
+  filter: none;
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.mooncake-post .mc-diagram figcaption {
+  text-align: left;
+  font-size: 13px;
+  margin-top: 16px;
+  max-width: 840px;
+  margin-inline: auto;
+}
+.mc-diagram .mc-fig-eyebrow { fill: var(--text-soft); font-size: 11px; font-weight: 500; letter-spacing: .12em; }
+.mc-diagram .mc-fig-title { fill: var(--text); font-size: 18px; font-weight: 600; }
+.mc-diagram .mc-fig-label { fill: var(--text); font-size: 14px; font-weight: 500; }
+.mc-diagram .mc-fig-note { fill: var(--text-soft); font-size: 13px; }
+.mc-diagram .mc-fig-number { fill: var(--text); font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mc-diagram .mc-fig-surface { fill: var(--bg); stroke: var(--border); stroke-width: 1; }
+.mc-diagram .mc-fig-blue { fill: color-mix(in srgb, var(--hue-blue) 7%, var(--bg)); stroke: color-mix(in srgb, var(--hue-blue) 52%, var(--border)); stroke-width: 1; }
+.mc-diagram .mc-fig-orange { fill: color-mix(in srgb, var(--hue-orange) 7%, var(--bg)); stroke: color-mix(in srgb, var(--hue-orange) 52%, var(--border)); stroke-width: 1; }
+.mc-diagram .mc-fig-purple { fill: color-mix(in srgb, var(--hue-purple) 7%, var(--bg)); stroke: color-mix(in srgb, var(--hue-purple) 52%, var(--border)); stroke-width: 1; }
+.mc-diagram .mc-fig-line { stroke: var(--text-soft); stroke-width: 1.4; fill: none; }
+.mc-diagram .mc-fig-control { stroke: var(--text-soft); stroke-width: 1.5; stroke-dasharray: 5 5; fill: none; }
+.mc-diagram .mc-fig-data { stroke: var(--hue-purple); stroke-width: 2.6; fill: none; }
+.mc-diagram .mc-fig-guide { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 5; fill: none; }
+.mc-diagram .mc-fig-arrow { fill: var(--text-soft); }
+.mc-version-note { margin: 22px 0; padding: 14px 0 14px 16px; border-left: 2px solid var(--border); color: var(--text-soft); font-size: 13px; line-height: 1.85; }
+.mc-version-note strong { color: var(--text); font-weight: 550; }
+.mc-version-note a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+
 .diagram-figure--wide {
   background: radial-gradient(circle at 18% 12%, color-mix(in srgb, var(--hue-blue) 9%, transparent), transparent 34%),
     radial-gradient(circle at 86% 82%, color-mix(in srgb, var(--hue-purple) 8%, transparent), transparent 36%),

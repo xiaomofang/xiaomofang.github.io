@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>(function(){try{var s=localStorage.getItem("yichuan-theme");document.documentElement.setAttribute("data-theme",s||(matchMedia("(prefers-color-scheme: dark)").matches?"night":"day"));}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../styles.css?v=65" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <title>Mooncake 01 · 一块 KV 怎样穿过 Transfer Engine 与 RDMA</title>
+  <meta name="description" content="沿固定版本源码追踪 Mooncake classic Transfer Engine：内存注册、Segment 元数据、Request 切片、NUMA 与网卡选择、QP 握手、RDMA WR、CQ 完成、失败重试和缓冲区生命期。" />
+<link rel="stylesheet" href="../../assets/pymotor/reader.css?v=4"/>
+<link rel="stylesheet" href="../../assets/mooncake/reader.css?v=2"/>
+</head>
+<body class="pymotor-post mooncake-post">
+  <header class="site-header"><div class="header-inner"><a href="../../index.html" class="logo"><span class="logo-dot"></span><span class="logo-text">MOFANG</span></a><div class="header-actions"><nav class="site-nav"><a href="../../index.html">← 首页</a></nav><button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button></div></div></header>
+  <main class="site-main"><div class="pm-reader-layout"><aside class="pm-rail"><details open><summary>Mooncake · 阅读路径</summary><ol><li><a href="mooncake-architecture-overview.html"><span>00</span><span>系统与设计动机</span></a></li><li><a href="mooncake-01-transfer-engine.html" aria-current="page"><span>01</span><span>传输引擎与 RDMA</span></a></li><li><a href="mooncake-02-store-protocol.html"><span>02</span><span>对象与可读性</span></a></li><li><a href="mooncake-03-kv-journey.html"><span>03</span><span>一次 KV 完整搬运</span></a></li><li><a href="mooncake-04-cache-scheduling.html"><span>04</span><span>索引与性能边界</span></a></li></ol><small>同一份 KV：计算、命名、搬运、可见与复用。</small></details></aside><article class="post-page">
+    <header class="post-page-header">
+      <p class="pm-kicker">MOONCAKE / 系统剖面 01</p>
+      <h1 class="post-page-title">一块 KV 怎样穿过 Transfer Engine 与 RDMA</h1>
+      <p class="post-lead">推理引擎看到的是 token 和 KV block，网卡看到的是地址、长度与访问权限。Transfer Engine 把两者之间的搬运任务变成可提交、可追踪、可重试的执行过程。沿 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L942">classic RDMA 实现</a>逐层下钻，才能准确解释「传完了」究竟意味着什么。</p>
+      <div class="post-page-keywords"><a class="post-keyword-chip" href="../../index.html?keyword=mooncake">Mooncake</a><a class="post-keyword-chip" href="../../index.html?keyword=pd-disagg">PD 分离</a><a class="post-keyword-chip" href="../../index.html?keyword=hardware">硬件与 Kernel</a></div>
+      <p class="post-page-meta" data-date="2026-11-30" data-author="MOFANG" data-minutes=""></p>
+
+    <details class="mc-version-note" aria-label="源码版本边界"><summary>源码基线 b198a191 · 非最新版本 · 展开版本说明</summary><div class="mc-version-body"><strong>本文是固定源码快照解析。</strong> Mooncake 基线为 <a href="https://github.com/kvcache-ai/Mooncake/tree/b198a1915bce6006081281af798c4e8000400280">b198a191 · 2026-10-12</a>，并非最新版本。2026-11-30 核验时，上游 main 为 <a href="https://github.com/kvcache-ai/Mooncake/commit/630530bdb18f4c6e54ec62deea787c3010c3cac4">630530bd</a>。文中的函数行为、默认值与限制均以基线为准；上游变化见<a href="mooncake-architecture-overview.html#version-delta">版本差异说明</a>。</div></details>
+</header>
+    <details class="pm-toc"><summary>本篇目录</summary><ol><li><a href="#one-block">先把一块 KV 换算成字节</a></li><li><a href="#registration">注册内存：让地址成为网卡可访问的范围</a></li><li><a href="#segment">Segment 是描述符集合，openSegment 不是数据搬运</a></li><li><a href="#api-direction">READ 和 WRITE：谁发起，与字节往哪走</a></li><li><a href="#batch-slice">Batch、Task、Slice：三个粒度如何嵌套</a></li><li><a href="#topology">拓扑感知：选择能把这段地址搬走的网卡</a></li><li><a href="#qp">从 Endpoint 握手到网卡上的 Work Request</a></li><li><a href="#completion">什么时候可以说这块 KV 已经传完</a></li><li><a href="#retry-lifetime">失败重试与 buffer 生命期必须一起看</a></li><li><a href="#cost">搬运有多快：先分清固定成本与字节成本</a></li><li><a href="#classic-tent">读源码时，先确定自己走的是哪套引擎</a></li></ol></details>
+<section class="post-page-content">
+      <h2 id="one-block">先把一块 KV 换算成字节</h2>
+      <p>假设 Prefill 节点 P 已经算出 16 个 token 的 KV，现在要把这些状态交给 Decode 节点 D。为了让每一步都能手算，取一个教学模型：32 层、8 个 KV head、每个 head 的维度为 128，K 和 V 均以 2 字节元素保存；先忽略张量并行切分、量化附加信息、padding 和特殊注意力布局。</p>
+      <div class="math-block">\[S_{\mathrm{token}}=2\times L\times H_{\mathrm{KV}}\times d\times b=2\times32\times8\times128\times2=131072\ \mathrm{bytes}=128\ \mathrm{KiB}\]</div>
+      <p>开头的 2 对应 K 和 V，因此 16 个 token 的总数据量为 2 MiB。但「总共 2 MiB」并不等于「内存里一段连续的 2 MiB」。如果每层的 K block、V block 分开存储，每一段的大小是 16×8×128×2=32768 字节，即 32 KiB。32 层合起来是 64 段。Connector 可能据此构造 64 个传输请求；如果相邻区域可以合并，实际请求数又会减少。</p>
+      <p>这个区分直接影响性能。64 段小范围搬运和一段连续的大范围搬运，字节数相同，地址解析、提交和完成处理的成本却不同。框架与 Connector 先把“第几层、哪些 token”翻译成内存中的地址范围，再交给 Transfer Engine（下文简称 TE）。这样 TE 就可以用同一套搬运机制服务不同张量布局，而不用理解每个模型的 attention。</p>
+      <p>在源码里，一次地址范围的搬运用 <code>TransferRequest</code> 表达，核心内容是本地地址、远端位置、长度与读写方向。它没有 token ID 或模型层号。不过，在提交这些字段之前，还有两个准备条件：两端内存已经允许网卡访问，发起端也已经知道如何找到对端。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/include/transport/transport.h#L60">TransferRequest 定义</a></p>
+
+      <h2 id="registration">注册内存：让地址成为网卡可访问的范围</h2>
+      <p>P 已有 KV，D 也分配了接收空间，为什么不能把两个地址直接塞给网卡？因为应用能访问的虚拟地址，还需要转换成设备能使用的映射，并限定访问范围与权限。远程直接内存访问（RDMA）允许网卡在这些已授权范围之间搬运字节；CPU 仍然负责准备资源、提交工作和处理完成状态。注册内存，就是建立这份设备访问关系。入口 <code>registerLocalMemory</code> 检查零长度与范围重叠，再调用已安装的传输后端；某个后端失败时，会尝试回滚已做过的注册。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transfer_engine_impl.cpp#L759">TransferEngineImpl::registerLocalMemory</a></p>
+      <p>RDMA 把一个已注册的地址范围称为 MR（Memory Region，内存区域）。对普通主机内存，底层调用 verbs 注册接口；对设备内存，本版本根据硬件、驱动与配置选择 DMA-BUF 导出或相应的 peer-memory 路径。GPUDirect RDMA 能否成立，取决于这条设备内存访问链是否实际走通。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_context.cpp#L748">MR 注册实现</a></p>
+      <p>一张 RDMA 网卡在进程内对应一组设备资源，代码用 Context 管理它们。其中的 Protection Domain（PD，保护域）限定哪些内存注册与队列可以配合使用。同一块 buffer 要被多张网卡访问，就需要在对应 Context 中分别注册。注册产生两类访问 key：本地网卡用 <code>lkey</code> 访问本地范围，操作远端内存时则携带目标 MR 的 <code>rkey</code>。key 必须与地址范围和设备匹配。</p>
+      <p>于是一个应用 buffer 会对应多组设备访问 key。<code>BufferDesc</code> 这份缓冲区描述符把它们按设备保存为数组：选中本地 NIC 0，就取对应的 lkey；选中远端 NIC 1，就取对端的 rkey。NIC 是网卡的统称，支持 RDMA 的网卡也常记作 RNIC 或 HCA。后文的“选网卡”，因此也包含选择与之配套的访问凭据。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/include/transfer_metadata.h#L69">BufferDesc</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L616">收集每个 Context 的 keys</a></p>
+      <figure class="diagram-figure diagram-figure--wide mc-diagram" tabindex="0"><svg viewBox="0 0 840 435" role="img" aria-label="内存分别注册到两张网卡并交换访问描述符，真正KV数据直接穿过网卡传输"><defs><marker id="mc01-reg-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" class="mc-fig-arrow"/></marker><marker id="mc01-reg-data" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" class="d-accent-purple"/></marker></defs><text x="24" y="22" class="mc-fig-eyebrow">01 / REGISTERED MEMORY</text><text x="24" y="55" class="mc-fig-title">地址范围、访问密钥，与真正的数据流</text><text x="24" y="81" class="mc-fig-note">同一个 buffer 可注册到多个 NIC；每个设备对应自己的 MR 与 keys。</text><rect x="24" y="127" width="200" height="94" rx="5" class="mc-fig-surface"/><text x="44" y="158" class="mc-fig-title">应用 buffer</text><text x="44" y="187" class="mc-fig-note">addr · length · location</text><rect x="282" y="104" width="230" height="64" rx="5" class="mc-fig-blue"/><text x="302" y="131" class="mc-fig-label">NIC 0 / PD 0 / MR 0</text><text x="302" y="153" class="mc-fig-note">lkey[0] · rkey[0]</text><rect x="282" y="194" width="230" height="64" rx="5" class="mc-fig-blue"/><text x="302" y="221" class="mc-fig-label">NIC 1 / PD 1 / MR 1</text><text x="302" y="243" class="mc-fig-note">lkey[1] · rkey[1]</text><path d="M224 174H253V136H276" class="mc-fig-line" marker-end="url(#mc01-reg-arrow)"/><path d="M253 174V226H276" class="mc-fig-line" marker-end="url(#mc01-reg-arrow)"/><rect x="580" y="119" width="236" height="125" rx="5" class="mc-fig-surface"/><text x="600" y="147" class="mc-fig-title">Segment 描述符</text><text x="600" y="177" class="mc-fig-label">地址范围、NIC 与拓扑</text><text x="600" y="202" class="mc-fig-note">每个注册范围的 keys</text><text x="600" y="226" class="mc-fig-note">由远端查询或缓存</text><path d="M512 136H546V174H574" class="mc-fig-control" marker-end="url(#mc01-reg-arrow)"/><path d="M512 226H546V174" class="mc-fig-control"/><path d="M24 295H816" class="mc-fig-guide"/><text x="24" y="325" class="mc-fig-eyebrow">BYTE PATH / WRITE</text><text x="92" y="368" class="mc-fig-label" text-anchor="middle">本地 buffer</text><text x="258" y="368" class="mc-fig-label" text-anchor="middle">本地 NIC</text><text x="424" y="368" class="mc-fig-label" text-anchor="middle">网络</text><text x="590" y="368" class="mc-fig-label" text-anchor="middle">远端 NIC</text><text x="756" y="368" class="mc-fig-label" text-anchor="middle">远端 buffer</text><path d="M151 362H195" class="mc-fig-data" marker-end="url(#mc01-reg-data)"/><path d="M308 362H373" class="mc-fig-data" marker-end="url(#mc01-reg-data)"/><path d="M454 362H529" class="mc-fig-data" marker-end="url(#mc01-reg-data)"/><path d="M641 362H690" class="mc-fig-data" marker-end="url(#mc01-reg-data)"/><text x="24" y="416" class="mc-fig-note">元数据交换的是访问描述；上面的描述符服务不转发 KV 字节。</text></svg><figcaption>注册可访问范围与执行数据搬运是两个阶段；图中灰色虚线表示描述符流，紫色实线表示字节流。</figcaption></figure>
+      <p>一个大池在应用看来连续，设备却可能限制单个 MR 的大小。当前实现会把超过上限的 buffer 切成多个注册 chunk，每块有自己的 MR 和描述符；HugeTLB 内存还要满足大页边界。这里切的是<strong>哪些地址可以共用一份设备注册</strong>。后面传输时还会切 Slice，决定<strong>这次搬运分成多少份执行工作</strong>。一个 MR 可以反复服务大量请求，也可以承载许多 Slice；单个 RDMA Slice 则要落在适用的注册范围内，才能使用正确的 key。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L373">MR chunk 与边界处理</a></p>
+      <p>这也解释了为什么常见接法是启动时注册整个 KV pool，而不是每来一条请求就重新注册它的 blocks。模型计算、注册与连接状态可以有不同寿命：同一块大池保持设备映射，先后服务许多请求，每次只搬当前请求占用的子区间。注册、设备映射与元数据发布的成本由这些请求共同分摊。代价是应用必须自己维护池内 block 的所有权——一个 block 仍属于有效 MR，不能证明旧请求已经允许它被覆写。</p>
+
+      <h2 id="segment">Segment 是描述符集合，openSegment 不是数据搬运</h2>
+      <p>两端把内存注册好之后，P 仍需要知道 D 暴露了哪些范围。TE 用 Segment 组织一端可访问的资源；其描述符 <code>SegmentDesc</code> 保存名称、协议、设备、拓扑与多个 BufferDesc。它可以描述多段不连续内存，因而没有一个可套用于所有 buffer 的统一连续基址。Store 的对象 key 则属于更高一层：对象可以落在某个 Segment 的一段空间里，TE 只负责搬那段空间的字节。</p>
+      <p>发起端调用 <code>openSegment(name)</code>，为远端名称取得一个本地 handle。classic 实现先查已有映射；首次打开时取得描述符，再建立名称、ID 与描述符的对应关系。后续可以复用缓存，必要时刷新。元数据支持配置的后端，也有点对点握手模式；打开远端不必等同于每次搬运都查询一次 etcd。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transfer_engine_impl.cpp#L701">openSegment</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transfer_metadata.cpp#L1686">描述符缓存与刷新</a></p>
+      <p>把描述符与 KV 字节分开，是为了让不同数量级的工作分别扩展。一次地址发现可以服务后续多次传输，大体量 KV 则直接经过两端网卡，无需由元数据服务转发。长期池和稳定连接越能复用，发现与建链成本越容易摊薄。代价也明确：对端重启、缓冲区注销或地址变化以后，旧描述符不能继续被当作有效访问依据。</p>
+      <p>拿到描述符只解决“对端有什么”，建立连接才解决“现在能否发送”。Endpoint 仍可能在首次传输时完成 RDMA 建链。所以首包延迟包含发现与连接成本，热连接上的稳定传输则主要复用这些准备结果。测量时分开看，才知道改善来自控制路径还是持续数据带宽。</p>
+
+      <h2 id="api-direction">READ 和 WRITE：谁发起，与字节往哪走</h2>
+      <p>现在两端已经准备好内存，发起端也能定位远端，才可以把一次搬运写成地址合同。<code>source</code> 固定表示发起端的本地 buffer：WRITE 从这里读出，READ 向这里写入。<code>target_id</code> 指向远端 Segment，<code>target_offset</code> 给出远端位置。在本文的 classic RDMA 内存路径中，它直接承载远端虚拟地址，不会再加一次 Segment 基址。</p>
+      <pre><code>// 教学示意：两种方式都能让数据从 P 到 D，发起者不同。
+// P 发起 WRITE：P 的本地 buffer → D 暴露的地址。
+write.opcode        = TransferRequest::WRITE;
+write.source        = p_buffer;
+write.target_id     = p_engine.openSegment(d_segment_name);
+write.target_offset = d_remote_virtual_address;
+write.length        = bytes;
+
+// D 发起 READ：P 暴露的地址 → D 的本地 buffer。
+read.opcode         = TransferRequest::READ;
+read.source         = d_buffer; // 字段名 source，但这里是本地接收位置
+read.target_id      = d_engine.openSegment(p_segment_name);
+read.target_offset  = p_remote_virtual_address;
+read.length         = bytes;</code></pre>
+      <p>这里的远端虚拟地址只能交给传输协议使用，本进程不能把它当本地指针解引用。Segment handle 也不是跨进程通用的全局地址：本地元数据管理器给名称分配 ID，再把 ID 映射到描述符。不同进程打开同一个 Segment 得到的数字不必相同。真正需要跨节点交换的是可发现的名称、缓冲区地址范围以及连接和权限信息。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transfer_metadata.cpp#L1721">getSegmentID</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L1073">远端地址写入 Slice</a></p>
+      <p>这两种请求都会使字节从 P 到 D，区别在于谁发起网卡操作。本文后续沿 P 发起 WRITE 来理解：P 保留源块，D 保留目标块，TE 在两者之间安排路径并搬运。第三篇的 vLLM Connector 会进一步展示，D 如何先发控制消息，让 P 执行这次写入。</p>
+
+      <h2 id="batch-slice">Batch、Task、Slice：三个粒度如何嵌套</h2>
+      <p>请求字段已经描述清楚地址与长度，接下来要让多个范围共同推进。上层先申请一个 BatchID，用来管理这批工作的查询与清理；再提交 TransferRequest 列表。普通 <code>submitTransfer</code> 路径通常为每条 request 建立一个可查询的 Task（任务），按传输后端分组下发。RDMA 后端又把每项任务切成 Slice（执行片段）。另外的 grouped scatter 接口可以分组请求，它有自己的任务粒度。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/multi_transport.cpp#L246">分派与 Task 建立</a></p>
+      <p>这三个粒度各有用途：Batch 降低上层逐项管理的负担，Task 保留一段逻辑搬运的结果，Slice 让后端分批送进有限的硬件队列，并单独处理失败片段。RDMA 后端按 slice size 与 fragment limit 配置切片，尽量避免很小的尾部单独占一份执行开销，同时在两端 MR 结束处截断片段，确保地址仍受当前 key 覆盖。</p>
+      <p>例如，设 slice size 为 1 MiB、fragment limit 为 256 KiB，一个连续请求长 4 MiB+64 KiB，两端 MR 都足够大。源码的规则是：如果剩余长度不超过 1 MiB+256 KiB，就把剩余内容作为一片。于是切分结果是 1 MiB、1 MiB、1 MiB、1 MiB+64 KiB，共四片，而不是四个 1 MiB 再加一个 64 KiB。若其中某一片会跨越 MR 末端，还要在那个地址进一步切开。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L121">SliceLengthCalculator</a></p>
+      <p>反过来，开头那 64 个 32 KiB 请求如果原本分散在不同地址，TE 不能因为总量恰好 2 MiB，就凭空把它们视作一个 2 MiB 连续区间。Connector 在不破坏数据布局的前提下合并连续地址，可能比事后增加线程更有效。请求粒度决定了 TE 能看到多大范围的连续性。</p>
+      <figure class="diagram-figure diagram-figure--wide mc-diagram" tabindex="0"><svg viewBox="0 0 840 440" role="img" aria-label="一个batch内有多个task，task0切为四片，所有片段终结后聚合成功或失败状态"><defs><marker id="mc01-batch-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" class="mc-fig-arrow"/></marker><marker id="mc01-batch-data" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" class="d-accent-purple"/></marker></defs><text x="24" y="22" class="mc-fig-eyebrow">02 / COMPLETION</text><text x="24" y="55" class="mc-fig-title">任务切成片段，完成状态再向上汇总</text><text x="24" y="81" class="mc-fig-note">提交成功只说明接收了任务；所有片段终结后才能确定任务结果。</text><text x="24" y="122" class="mc-fig-eyebrow">BATCH</text><text x="216" y="122" class="mc-fig-eyebrow">TASK</text><text x="428" y="122" class="mc-fig-eyebrow">SLICE</text><text x="652" y="122" class="mc-fig-eyebrow">CQ / RESULT</text><rect x="24" y="154" width="150" height="205" rx="5" class="mc-fig-surface"/><text x="44" y="185" class="mc-fig-title">Batch ID</text><text x="44" y="215" class="mc-fig-note">任务集合</text><text x="44" y="240" class="mc-fig-note">管理 / 查询 / 清理</text><rect x="216" y="154" width="162" height="80" rx="5" class="mc-fig-blue"/><text x="236" y="182" class="mc-fig-label">Task 0</text><text x="236" y="211" class="mc-fig-note">4 MiB + 64 KiB</text><rect x="216" y="281" width="162" height="78" rx="5" class="mc-fig-surface"/><text x="236" y="309" class="mc-fig-label">Task 1</text><text x="236" y="337" class="mc-fig-note">另一条地址范围</text><path d="M174 194H208" class="mc-fig-line" marker-end="url(#mc01-batch-arrow)"/><path d="M174 320H208" class="mc-fig-line" marker-end="url(#mc01-batch-arrow)"/><rect x="428" y="154" width="180" height="38" rx="5" class="mc-fig-purple"/><text x="442" y="179" class="mc-fig-label">0   1 MiB</text><rect x="428" y="205" width="180" height="38" rx="5" class="mc-fig-purple"/><text x="442" y="230" class="mc-fig-label">1   1 MiB</text><rect x="428" y="256" width="180" height="38" rx="5" class="mc-fig-purple"/><text x="442" y="281" class="mc-fig-label">2   1 MiB</text><rect x="428" y="307" width="180" height="38" rx="5" class="mc-fig-purple"/><text x="442" y="332" class="mc-fig-label">3   1 MiB + 64 KiB</text><path d="M378 194H407V173H420" class="mc-fig-line" marker-end="url(#mc01-batch-arrow)"/><path d="M608 173H630V249H644" class="mc-fig-line" marker-end="url(#mc01-batch-arrow)"/><path d="M608 326H630V249" class="mc-fig-line"/><text x="652" y="196" class="mc-fig-title">全部片段终结</text><text x="652" y="226" class="mc-fig-note">成功 4 · 失败 0</text><text x="652" y="262" class="mc-fig-label">COMPLETED</text><path d="M652 283H816" class="mc-fig-guide"/><text x="652" y="310" class="mc-fig-note">若终结中包含失败</text><text x="652" y="338" class="mc-fig-label">FAILED</text><path d="M24 390H816" class="mc-fig-guide"/><text x="24" y="420" class="mc-fig-note">算例：slice = 1 MiB，fragment limit = 256 KiB；假设两端均不跨 MR 边界。</text></svg><figcaption>4 MiB + 64 KiB 的小尾部并入最后一片；图中展开 Task 0，Task 1 拥有自己的独立完成状态。</figcaption></figure>
+
+      <h2 id="topology">拓扑感知：选择能把这段地址搬走的网卡</h2>
+      <p>切好片段后，要决定它们经由哪两张网卡搬运。路径的起点是内存的位置：GPU 经 PCIe 连接到主机，CPU 内存又分布在不同 NUMA 节点上，即不同处理器附近的内存域。选择离数据较远的网卡，可能让字节先穿过跨 NUMA 链路；多块 GPU 也可能竞争同一段 PCIe 通道。因此多张卡的标称带宽不能不加条件地相加。</p>
+      <p>TE 的拓扑信息为每种内存位置列出“优先使用”和“仍可使用”的 HCA 集合。初次选择优先从前者取设备，可按配置轮转或随机选择；重试时再沿候选集合尝试。路径还必须覆盖当前地址范围，并且具备对应注册信息。位置近但没有 MR 的网卡不能执行访问，有 MR 但路径较远的网卡则可能成为备用。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/topology.cpp#L790">Topology::selectDevice</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L1438">按地址范围选择设备</a></p>
+      <p><strong>固定版本的 classic 路径有一个重要细节：通常每条 Request 先选一次本地 RNIC，再让它的各个 Slice 复用这张卡。</strong>代码还接受建议性的 <code>nic_hint</code>，只影响初始提交，重试会回到可切换路径的策略。跨 MR 边界等情形下，请求级选择不成立，才可能按 Slice 继续选择。因此「支持多网卡」不等于「任意一个大请求自动均匀分摊到全部网卡」。多个独立请求、上层划分和相应选卡策略，才可能把并发分布到多条链路。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L1028">请求级 RNIC 选择</a></p>
+      <p>选好本地 Context 和 lkey 后，WorkerPool 根据目标地址、对端描述符及本地 HCA 选择远端 NIC，填入它的 rkey 和连接标识 peer NIC path。若该路径暂停，会尝试替代设备。最终得到的执行条件因此是成套的：本地范围与 key、两端网卡、远端范围与 key，缺少其中任何一项都无法形成有效的 RDMA 操作。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/worker_pool.cpp#L351">远端设备与 rkey 选择</a></p>
+
+      <h2 id="qp">从 Endpoint 握手到网卡上的 Work Request</h2>
+      <p>接下来需要一条能承载这些工作的连接。代码用 Endpoint 管理面向对端网卡的连接状态，Worker 按它组织待发片段。连接尚未就绪时，两端握手交换参数，配置 QP（Queue Pair，队列对）——这是网卡接收和执行工作请求的队列资源。QP 从 RESET 经 INIT、RTR 到 RTS，分别完成重置、初始化、接收准备与发送准备；后续请求可以复用已建立的连接。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_endpoint.cpp#L653">主动握手</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_endpoint.cpp#L1519">QP 状态配置</a></p>
+      <p>连接和内存准备好之后，单边 RDMA 的数据操作不要求目标应用为每次搬运运行一段业务接收逻辑。但对端仍负责注册内存、参与建链，并在传输期间保留目标空间。CPU 减少了数据路径上的参与，资源生命期并没有因此消失。</p>
+      <p>提交时，每个 Slice 被写成一份硬件工作描述。SGE（Scatter/Gather Element，地址范围描述）保存本地地址、长度和 lkey；WR（Work Request，工作请求）在此基础上指定 READ/WRITE、远端地址和 rkey。<code>wr_id</code> 用来在完成时找回 Slice。代码把多份 WR 串起来，一次交给 <code>ibv_post_send</code>，这才从软件排队进入网卡执行队列。</p>
+      <pre><code>// 从实际提交代码提炼：省略队列信用、错误分支与信号策略。
+sge.addr   = slice-&gt;source_addr;
+sge.length = slice-&gt;length;
+sge.lkey   = slice-&gt;rdma.source_lkey;
+
+wr.wr_id               = slice_identity;
+wr.opcode              = READ ? IBV_WR_RDMA_READ : IBV_WR_RDMA_WRITE;
+wr.sg_list             = &amp;sge;
+wr.wr.rdma.remote_addr = slice-&gt;rdma.dest_addr;
+wr.wr.rdma.rkey        = slice-&gt;rdma.dest_rkey;
+ibv_post_send(qp, first_wr, &amp;bad_wr);</code></pre>
+      <p>网卡还需要把执行结果写回 CQ（Completion Queue，完成队列），其中每条结果叫 CQE。提交端同时限制 QP 在途工作数与 CQ 的剩余容量，防止生产工作快于消费结果。即便配置为间隔产生成功 CQE，仍要给所有已提交 WR 预留信用：发生错误或队列清理时，未要求成功通知的 WR 也可能产生完成事件。成功路径少轮询一些事件，不能牺牲故障时容纳结果的空间。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_endpoint.cpp#L1295">WR 构造、队列信用与 post_send</a></p>
+
+      <h2 id="completion">什么时候可以说这块 KV 已经传完</h2>
+      <p>此时 <code>submitTransfer</code> 的成功返回，只表示提交过程没有报告错误，源 buffer 仍要保留。Worker 后续轮询 CQ，通过 wr_id 找回 Slice，并回收队列信用。如果采用间隔通知，代码还会从已提交 FIFO 中取出随该 CQE 一起终结的前序 WR。因此一条完成事件可能对应多份工作，CQE 数量并不直接等于 Slice 完成数量。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/worker_pool.cpp#L798">CQ 轮询与退休处理</a></p>
+      <p>状态聚合必须同时回答“结果是什么”和“还有没有工作在进行”。成功片段增加成功计数与字节数，终结为失败的片段增加失败计数；Task 查询在两者之和达到片段总数时给出终结状态。全部成功才是 COMPLETED，否则为 FAILED。以四片任务为例：成功 2、失败 1、仍在途 1 时，结果已不可能全部成功，但最后一片仍可能访问内存；成功 3、失败 1 时，任务才全部终结。只等成功数达到 4 会永远等下去，看到第一片失败就释放 buffer 又可能释放过早。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L1205">RDMA Task 状态聚合</a></p>
+      <p>并发提交还有一个更细的边界：软件可能还在给 Task 添加 Slice，最先提交的片段就已经完成。源码用“提交已封口”的标志配合完成计数发布完成状态，避免把尚未生成完的任务误判成结束。字节数先更新、完成计数再发布，也让查询线程不会看到“已完成”却读到旧字节数。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/include/transport/transport.h#L265">提交封口与完成发布</a></p>
+      <p>但传输完成还有两条上层边界。第一，远端引擎要通过 Connector 的通知、状态同步或拉取完成结果知道何时可以使用这组 block；单纯一个发起端 CQE，并不会自动修改远端调度器的 block table。第二，CPU、设备流与网络之间的生产和消费顺序，需要集成层按实际硬件可见性要求建立同步。TE 不知道刚才的 Prefill kernel 是否仍在写同一地址，也不知道下一次 attention kernel 何时读取它。</p>
+      <p>所以一次 KV 交接至少包含四个时刻：Prefill 生产数据完毕、TE 接受提交、数据传输成功完成、Decode 获得允许消费的状态。把这四个时刻全部写成一个「send done」，就无法解释偶发脏读、提前覆写或明明网卡完成了却迟迟不进入 Decode 的问题。</p>
+
+      <h2 id="retry-lifetime">失败重试与 buffer 生命期必须一起看</h2>
+      <p>任务尚未结束时，某个片段可能遇到本地访问、远端权限或链路错误。WorkerPool 根据错误类别决定是否重新分派：刷新描述符、换远端设备，或移交另一个本地 Context。重试预算耗尽会终结失败；无法找到可用设备、有效描述符或替代路径时，也可能提前失败。因而失败处理既不是无限重试，也不是任意错误立即放弃整个 KV。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/worker_pool.cpp#L854">完成错误处理</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/worker_pool.cpp#L1015">重新分派</a></p>
+      <p>这种容错保护的是一次字节传输的执行机会。它不提供对象事务，也不保证多个请求覆盖的目标区域在中途保持整体不可见。若 64 段里 63 段已成功、最后一段失败，目标内存已经被部分修改。上层必须把这组 KV 保持为不可消费状态，直到完整成功；Store 的提交可见性协议正是解决更高一层的对象问题。</p>
+      <p>重试也要求原始数据保持稳定。一个待重试的 WRITE 仍可能再次读取源缓冲区；若调用者因为超时就让新请求覆盖这个 block，重试可能将新数据写到旧请求的目标地址。READ 的目标缓冲区同理，不能在旧传输尚未排空时拿给其他用途。网卡 key 仍有效，只会让这种错误更隐蔽：访问合法，但内容语义已经错了。</p>
+      <p>这个版本的 <code>freeBatchID</code> 尤其值得细读。它会检查任务和完成回调是否已经排空；若批次仍忙，可以接管其清理并返回 <code>BatchCleanupDeferred</code>。此时 BatchID 已不可继续使用，但底层传输可能仍然持有缓冲区。<strong>「句柄已经交还」与「buffer 已经可以释放」是两种不同保证。</strong>超时也只是一种观察到的状态，不能自动当成已取消全部硬件访问。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/multi_transport.cpp#L126">延迟清理与排空条件</a></p>
+      <p>回到 P→D 的那块 KV：P 必须先完成生产，在 WRITE 仍可能读源地址期间保留源块；D 在接收期间保留目标块，待所需传输全部成功且消费同步成立后，才允许 attention 使用它。P 的源块何时复用，取决于发送任务及框架所有权是否结束；D 的目标块则还要继续服务 Decode。两端的“释放”不是同一个时刻。失败路径同样需要排空未完成访问，再由上层决定重试、取消与回收。</p>
+
+      <h2 id="cost">搬运有多快：先分清固定成本与字节成本</h2>
+      <p>以 200 Gb/s 为例，按十进制换算得到理论线速 25 GB/s。忽略所有开销，2 MiB 的字节传输下界约为 83.9 微秒：</p>
+      <div class="math-block">\[T_{\mathrm{wire,min}}=\frac{2\times2^{20}}{200\times10^9/8}\approx83.9\ \mu\mathrm{s}\]</div>
+      <p>83.9 微秒只是按线速计算的载荷时间。实际延迟还包含地址发现、建链、队列等待、描述符准备、PCIe 或跨 NUMA 传输、协议及完成处理成本。注册大池与复用连接主要减少重复准备；合并相邻地址主要减少描述符数量；选对网卡主要改善数据路径。只有把优化与它节省的那一项对应起来，带宽曲线才有解释力。</p>
+      <p>对于长连续数据，发送端读取、设备到 NIC、网络与接收端写入能力中的瓶颈决定持续速率；对于很多小片段，每份请求的固定处理成本也可能先成为限制。增加网卡要以工作能分布到多条路径、共享通道没有先饱和为前提。本文每请求通常复用一个本地 RNIC 的实现，又进一步限定了单个大请求能否直接获得多卡聚合带宽。</p>
+      <p>这些选择合在一起，构成 TE 的设计逻辑：把长寿命的设备访问准备与短寿命的请求分开，把小规模的地址发现与大规模的字节流分开，再把硬件执行拆成能调度、能重试、能追踪完成的片段。上层由此可以复用数据面，但仍要持有自己的张量语义与 buffer 所有权。</p>
+
+      <h2 id="classic-tent">读源码时，先确定自己走的是哪套引擎</h2>
+      <p>以上链路对应 classic TE。仓库还包含 TENT；公开的 <code>TransferEngine</code> 根据编译支持与运行配置分派，启用 <code>MC_USE_TENT</code> 或 <code>MC_USE_TEV1</code> 时可转向后者。下面的函数路线便于在基线源码中定位刚才的过程。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transfer_engine.cpp#L534">实现分派入口</a></p>
+      <pre><code>调用者准备真实地址范围
+  → TransferEngine::submitTransfer
+  → classic TransferEngineImpl / MultiTransport
+  → 选择 Transport，建立 TransferTask
+  → RdmaTransport::submitTransferTask
+  → 按 MR 边界切 Slice，确定本地 NIC 与 lkey
+  → WorkerPool 确定远端 NIC、rkey、Endpoint
+  → Endpoint 握手 / 复用 QP
+  → RdmaEndPoint::submitPostSend → ibv_post_send
+  → CQ 轮询 → Slice 成功 / 重试 / 失败
+  → Task 状态聚合 → 调用者放行消费与回收</code></pre>
+      <p>对一次真实 KV 交接，顺着这条链可以知道每个字节去了哪里，却还不能知道对象何时允许其他请求发现、前缀如何命名、谁保护正在读取的副本。这些状态属于 <a href="mooncake-02-store-protocol.html">Mooncake Store</a> 与集成层。前面的网络完成语义，恰好构成它们实现更高层协议的基础。</p>
+
+      <section class="references-section" aria-label="参考与扩展阅读">
+        <h2>参考与扩展阅读</h2>
+        <ol class="reference-list">
+          <li><a href="https://github.com/kvcache-ai/Mooncake/tree/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine">Mooncake Transfer Engine · 固定源码快照</a><span>本文所有源码行为以此提交为准；编译选项、Transport 和运行参数会改变实际执行路径。</span></li>
+          <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/include/transport/transport.h#L60">Transport 数据结构</a><span>Request、Slice、Task 和批次完成状态的定义。</span></li>
+          <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp#L942">RDMA 提交路径</a><span>切片、地址查找与本地网卡选择。</span></li>
+          <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/transport/rdma_transport/worker_pool.cpp#L798">WorkerPool 完成处理</a><span>从 CQ 事件到重试与任务终结。</span></li>
+          <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/multi_transport.cpp#L126">批次清理协议</a><span>理解延迟清理为何不能当成 buffer 已经安全释放。</span></li>
+        </ol>
+      </section>
+    </section>
+    <nav class="mc-chapter-nav" aria-label="章节导航"><a href="mooncake-architecture-overview.html">← 00 · 系统与设计动机</a><a href="mooncake-02-store-protocol.html">02 · 对象与可读性 →</a></nav>
+<section class="comments-section" id="comments" aria-label="Discussion"><div class="comments-header"><h2>Discussion</h2></div><div id="utterances-container" class="utterances-container"></div><noscript>请启用 JavaScript 后查看评论区。</noscript></section>
+  </article></div></main>
+  <footer class="site-footer"><span class="footer-credit"><span class="footer-prefix">© 2026 by</span><a href="../../index.html" class="footer-brand"><span>MOFANG</span></a></span></footer>
+  <script src="../../app.js?v=65"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+<script src="../../assets/mooncake/reader.js?v=2"></script>
+</body>
+</html>

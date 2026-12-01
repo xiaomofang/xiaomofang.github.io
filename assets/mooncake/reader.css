@@ -1,0 +1,54 @@
+/* Mooncake additions reuse the existing editorial reader shell. */
+.mooncake-post .post-page-content a { overflow-wrap: anywhere; }
+.mooncake-post .pm-reader-layout { grid-template-columns: 190px minmax(0, 820px); gap: 56px; }
+.mooncake-post .post-page-title { font-size: clamp(30px, 3.5vw, 42px); letter-spacing: -.025em; }
+.mooncake-post .post-page-content > p,
+.mooncake-post .post-page-content > ul,
+.mooncake-post .post-page-content > ol { max-width: 760px; }
+.mooncake-post .post-page-content p a[href*="github.com"] { font-size: .88em; color: var(--text-soft); text-decoration-color: var(--border); }
+.mooncake-post .post-page-content p a[href*="github.com"]:hover { color: var(--accent); text-decoration-color: currentColor; }
+.mooncake-post .mc-version-note { border-left: 0; padding: 12px 0; margin: 18px 0 0; border-top: 1px solid var(--border); }
+.mc-version-note summary { cursor: pointer; color: var(--text-soft); font-size: 12px; }
+.mc-version-note summary::marker { color: var(--text-soft); }
+.mc-version-body { margin-top: 12px; max-width: 740px; }
+.mc-figure-actions { display: flex; justify-content: flex-end; margin: -12px 0 4px; }
+.mc-figure-actions button,
+.mc-figure-close { font: inherit; font-size: 12px; padding: 8px 10px; min-height: 36px; color: var(--text-soft); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.mc-figure-actions button:hover,
+.mc-figure-close:hover { color: var(--text); border-color: var(--text-soft); }
+.mooncake-post :is(button, summary, a, figure):focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.mc-figure-dialog { width: min(1120px, 96vw); max-width: 96vw; max-height: 94vh; padding: 20px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--bg); overflow: auto; }
+.mc-figure-dialog::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
+.mc-figure-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+.mc-figure-toolbar p { margin: 0; font-size: 15px; font-weight: 550; }
+.mc-figure-close { flex-shrink: 0; }
+.mc-figure-view { overflow: auto; }
+.mc-figure-view .d-accent-purple { fill: var(--hue-purple); }
+.mc-figure-view svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.mc-figure-caption { margin: 16px 0 0; color: var(--text-soft); font-size: 13px; line-height: 1.8; }
+.mooncake-post .diagram-figure .d-arrow-purple { stroke: var(--hue-purple); stroke-width: 2; fill: none; }
+.mc-lab { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.mc-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.mc-inputs label { display: grid; gap: 12px; font-size: 14px; }
+.mc-inputs input { width: 100%; accent-color: var(--accent); }
+.mc-inputs output { font-variant-numeric: tabular-nums; color: var(--accent); }
+.mc-results { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; margin-top: 20px; }
+.mc-results p { font-size: 13px; color: var(--text-soft); }
+.mc-results strong { display: block; font-size: 22px; color: var(--text); margin-top: 8px; font-variant-numeric: tabular-nums; }
+.mc-caption { font-size: 13px !important; color: var(--text-soft); }
+.mc-chapter-nav { display: flex; justify-content: space-between; gap: 24px; border-top: 1px solid var(--border); margin-top: 40px; padding-top: 24px; }
+.mc-chapter-nav a { text-decoration: none; font-size: 14px; }
+@media (max-width: 1100px) {
+  .mooncake-post .pm-reader-layout { grid-template-columns: 160px minmax(0, 1fr); gap: 32px; }
+}
+@media (max-width: 900px) {
+  .mooncake-post .pm-reader-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .mooncake-post .pm-rail { padding-bottom: 14px; }
+}
+@media (max-width: 540px) {
+  .mc-inputs, .mc-results { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .mc-chapter-nav { flex-direction: column; }
+  .mc-figure-dialog { padding: 14px; }
+  .mc-figure-toolbar { align-items: start; }
+  .mc-figure-actions button, .mc-figure-close { min-height: 44px; }
+}

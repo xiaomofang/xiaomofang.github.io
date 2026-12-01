@@ -286,7 +286,7 @@
   function countReadableChars(root) {
     if (!root) return 0;
     const clone = root.cloneNode(true);
-    clone.querySelectorAll("pre, code, .katex, .katex-display, script, style, noscript").forEach(function (el) {
+    clone.querySelectorAll("pre, code, .katex, .katex-display, script, style, noscript, [data-reading-ui]").forEach(function (el) {
       el.remove();
     });
     const text = clone.textContent || "";

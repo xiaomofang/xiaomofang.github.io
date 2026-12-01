@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>(function(){try{var s=localStorage.getItem("yichuan-theme");document.documentElement.setAttribute("data-theme",s||(matchMedia("(prefers-color-scheme: dark)").matches?"night":"day"));}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../styles.css?v=65" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <title>Mooncake 03 · 一次 KV Cache 的完整搬运</title>
+  <meta name="description" content="沿 vLLM MooncakeConnector 追踪 D 分配目标块、ZMQ 握手、P 侧 RDMA WRITE、完成聚合与延迟释放；用真实地址公式区分直连交接和共享 Store 复用。" />
+<link rel="stylesheet" href="../../assets/pymotor/reader.css?v=4"/>
+<link rel="stylesheet" href="../../assets/mooncake/reader.css?v=2"/>
+</head>
+<body class="pymotor-post mooncake-post">
+<header class="site-header"><div class="header-inner"><a href="../../index.html" class="logo"><span class="logo-dot"></span><span class="logo-text">MOFANG</span></a><div class="header-actions"><nav class="site-nav"><a href="../../index.html">← 首页</a></nav><button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button></div></div></header>
+<main class="site-main"><div class="pm-reader-layout"><aside class="pm-rail"><details open><summary>Mooncake · 阅读路径</summary><ol><li><a href="mooncake-architecture-overview.html"><span>00</span><span>系统与设计动机</span></a></li><li><a href="mooncake-01-transfer-engine.html"><span>01</span><span>传输引擎与 RDMA</span></a></li><li><a href="mooncake-02-store-protocol.html"><span>02</span><span>对象与可读性</span></a></li><li><a href="mooncake-03-kv-journey.html" aria-current="page"><span>03</span><span>一次 KV 完整搬运</span></a></li><li><a href="mooncake-04-cache-scheduling.html"><span>04</span><span>索引与性能边界</span></a></li></ol><small>同一份 KV：计算、命名、搬运、可见与复用。</small></details></aside><article class="post-page">
+<header class="post-page-header">
+<p class="pm-kicker">MOONCAKE / 系统剖面 03</p>
+<h1 class="post-page-title">一次 KV Cache 的完整搬运</h1>
+<p class="post-lead">Decode 需要的不是「一段远程缓存」这个抽象名词，而是特定层、特定 KV head、特定 token 位置的数据，已经落进自己的物理块，并且在模型执行前确认可用。沿 <a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py">vLLM MooncakeConnector</a> 走一遍，会看到地址、控制消息和内存生命期如何共同完成这件事。</p>
+<div class="post-page-keywords"><a class="post-keyword-chip" href="../../index.html?keyword=mooncake">Mooncake</a><a class="post-keyword-chip" href="../../index.html?keyword=pd-disagg">PD 分离</a><a class="post-keyword-chip" href="../../index.html?keyword=inference-systems">推理框架</a></div>
+<p class="post-page-meta" data-date="2026-11-30" data-author="MOFANG" data-minutes=""></p>
+<details class="mc-version-note" aria-label="源码版本边界"><summary>源码基线 b198a191 · 非最新版本 · 展开版本说明</summary><div class="mc-version-body"><strong>本文是固定源码快照解析。</strong> Mooncake 基线为 <a href="https://github.com/kvcache-ai/Mooncake/tree/b198a1915bce6006081281af798c4e8000400280">b198a191 · 2026-10-12</a>，并非最新版本。2026-11-30 核验时，上游 main 为 <a href="https://github.com/kvcache-ai/Mooncake/commit/630530bdb18f4c6e54ec62deea787c3010c3cac4">630530bd</a>。文中的函数行为、默认值与限制均以基线为准；上游变化见<a href="mooncake-architecture-overview.html#version-delta">版本差异说明</a>。 vLLM 另固定为 <a href="https://github.com/vllm-project/vllm/tree/2dfb8ba59098eb489197e1b4c643addffd51592e">2dfb8ba5 · 2026-08-06</a>；两个快照未做联合部署验证。</div></details>
+</header>
+<details class="pm-toc"><summary>本篇目录</summary><ol><li><a href="#two-paths">先确定：这次请求走哪一条数据路径</a></li><li><a href="#registration">请求到来前：先把显存池变成可访问的地址空间</a></li><li><a href="#request-identity">同一条用户请求，P 和 D 如何认出彼此</a></li><li><a href="#allocate-before-load">D 必须先拿到目标块，才能要求 P 写入</a></li><li><a href="#handshake">D 发给 P 的到底是什么</a></li><li><a href="#address-math">把 35 个 token 展开成真正的地址</a></li><li><a href="#write-and-complete">进入 TE：同步接口如何与异步推理共存</a></li><li><a href="#resume">收到完成以后，D 为什么还要重算一个 token</a></li><li><a href="#release">P 何时能回收，失败时谁收尾</a></li><li><a href="#layout">改变命中率、TP 或模型类型，哪些步骤会改变</a></li><li><a href="#store-path">换成共享 Store：相同的地址，外面多了一层对象生命期</a></li><li><a href="#latency">一份 KV 的搬运时间，最后落在哪些账上</a></li></ol></details>
+<section class="post-page-content">
+<p>本文对照 vLLM <code>2dfb8ba5</code> 与 Mooncake <code>b198a191</code> 两个源码快照，未对这组二进制进行联合部署测试。主线是一条 35-token 请求 R：普通全注意力模型、相同 TP、D 没有本地前缀命中。P 产生 KV，D 接收后继续生成；后面再改变命中、并行度和模型状态。块号与模型尺寸均为教学设定。</p>
+
+<h2 id="two-paths">先确定：这次请求走哪一条数据路径</h2>
+<p><code>MooncakeConnector</code> 对接 Transfer Engine，将同一次请求的 KV 从 P 的 GPU 内存复制到 D 的 GPU 内存。<code>MooncakeStoreConnector</code> 则把 KV 组织成带 key 的对象，使后续请求也能复用。请求 R 先走第一条路径：源数据在 P，目的地在 D，过程中不经过 Store Master 或共享对象池。</p>
+<p>本文的直连实现还有一个容易看反的细节：<strong>D 发起接收意愿，P 执行数据写入。</strong>函数叫 <code>receive_kv</code>，请求对象叫 <code>PullReqMeta</code>，但最终被调用的是 P 侧的 <code>batch_transfer_sync_write</code>。控制消息沿 D→P 走，KV 字节沿 P→D 走。这里的「pull」描述上层需求，不能据此判断底层使用 RDMA READ。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1622">发送函数与 WRITE 调用</a></p>
+<p>从职责分配看，D 最清楚自己分配了哪些目标块，P 最清楚源块在哪里、何时算完。D 把目的地告诉 P，P 等源 KV 就绪后执行 WRITE，正好把两份信息在发送端合起来。这是从实现关系得出的设计解释；它说明此处如何组织传输，并不意味着其他 connector 必须选择同一种方向。</p>
+
+<h2 id="registration">请求到来前：先把显存池变成可访问的地址空间</h2>
+<p>vLLM 的 KV cache 通常是一组预分配张量，单条请求只占其中若干 block。Worker 创建 Transfer Engine，按配置选择传输协议，并用 <code>P2PHANDSHAKE</code> 初始化元数据路径。接着 <code>register_kv_caches</code> 遍历各层，记录张量基址、块步长、层号和 KV group 身份，再调用 <code>batch_register_memory</code>。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L898">Worker 初始化</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1653">KV 池注册</a>。</p>
+<p>注册使整段内存具备传输条件，分配块才决定哪条请求持有其中的空间。两端池子注册完成时，请求 R 的 KV 还没有产生；即使池子一直保持注册，某块也可能在请求结束后被另一条请求复用。因此，MR 的注册生命期不能代替请求的块引用生命期。</p>
+<p>这里有两种基址，不能混用。传输 region 的基址来自 <code>cache.data_ptr()</code>，用于计算某层某块的实际地址；注册范围来自 <code>cache.untyped_storage()</code>，覆盖底层 storage。多个张量视图可能共用同一 storage，因此代码按 storage 地址去重。一个注册范围可以承载多个层视图；「注册了几块内存」不等于「模型有几层」，也不等于「一次请求有几个 KV block」。</p>
+<p>相应地，<code>block_len = cache.stride(0) × cache.element_size()</code> 描述相邻物理块起点之间的字节距离；<code>kv_block_len</code> 描述某个传输 region 在一个块内需要搬走的范围。K、V 分区、MLA 以及混合模型可能让两者不同。把它们一概当成「block 字节数」，会在后面的跨块合并中读入间隙或把 V 当成下一块 K。</p>
+<p>P 侧还会启动 ZMQ listener，并把 engine、DP、TP、PP 身份与监听地址注册到 bootstrap 服务。bootstrap 是找到 worker 的地址簿；ZMQ 承载每次交接的控制消息；Transfer Engine 使用自己的端口和协议完成数据访问。这三种职责可以在同一节点上出现，但 bootstrap 的 HTTP 请求不会携带整份 KV。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1102">worker 注册与监听</a></p>
+
+<h2 id="request-identity">同一条用户请求，P 和 D 如何认出彼此</h2>
+<p>示例 proxy 选择一个 P/DP 和一个 D，创建统一的 <code>transfer_id</code>。P 请求带 <code>do_remote_decode=True</code>，并将输出限制为一个 token；D 请求带 <code>do_remote_prefill=True</code>、P 的 <code>remote_engine_id</code>、bootstrap 地址和相同的 transfer ID。示例会异步启动 P 请求，同时开始 D 的响应链，因此 D 的准备不必等到 P 先返回 HTTP 响应。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/examples/disaggregated/mooncake_connector/mooncake_connector_proxy.py#L250">proxy 的 P 请求</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/examples/disaggregated/mooncake_connector/mooncake_connector_proxy.py#L283">D 请求及并发编排</a>。</p>
+<p>请求 R 在 P、D 内部的 request ID 不要求相同。两者靠共同的 transfer ID 建立关系：D 用自己的 request ID 跟踪等待状态，P 用 transfer ID 找到 <code>SendBlockMeta</code>，发送结束后再用 P request ID 通知本地调度器释放块。数据搬到另一台机器，并不要求两台机器共用同一套请求编号或块编号。</p>
+<p>这个 proxy 只是可运行的接入示例，它用轮询选实例。它不等价于 Mooncake 论文中综合缓存覆盖、负载和 SLO 的全局调度器，也不具备 PyMotor 的整套实例生命周期管理。把控制入口换成 PyMotor 或其他网关后，仍应继续沿它传入的 transfer 参数追踪引擎，而不是把网关选路直接当成 RNIC 的选路。</p>
+
+<h2 id="allocate-before-load">D 必须先拿到目标块，才能要求 P 写入</h2>
+<p>D 调度器调用 <code>get_num_new_matched_tokens</code>。普通注意力路径根据远程 Prefill 标志，报告「prompt token 总数减去本地已经计算的 token 数」，并返回异步加载标志。这里报告的是准备从远端取得的 token 数，不是宣称数据已经在 D 显存中。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L712">远程命中数</a></p>
+<p>核心 scheduler 随后调用 KV cache manager 分配本地物理块，再通过 <code>update_state_after_alloc</code> 把块号交给 connector。connector 收集尚未被本地缓存覆盖的 block，并把请求放进待接收集合。核心 scheduler 则将请求置为 <code>WAITING_FOR_REMOTE_KVS</code>，此时可记账外部 token，但不允许这个请求进入依赖该 KV 的模型计算。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/core/sched/scheduler.py#L974">先分配、后交付块号</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/core/sched/scheduler.py#L1024">进入等待状态</a>。</p>
+<p>先分配的原因很具体：P 必须拿到 D 最终使用的地址，才能把数据直接写进目标 KV 池；D 容量不足时，调度器也必须先挡住请求。此时 R 已持有 D 的目标块，但其中的内容还不能作为 R 的 KV 使用。在传输结束前，这些地址必须继续属于 R，不能交给其他请求覆盖。</p>
+<p><code>WAITING_FOR_REMOTE_KVS</code> 把「有空间」与「有可消费的数据」区分开来。R 等待期间，D 仍能执行其他就绪请求；后台完成本次搬运。这种重叠提高整体利用率，但 R 自身仍必须先获得完整 KV，才能继续 attention。</p>
+<p><code>build_connector_meta</code> 将调度侧集合整理成可发送给 worker 的 metadata。Worker 的 <code>start_load_kv</code> 把接收工作投递到独立 event loop；即使这轮没有模型 forward，model runner 的 <code>kv_connector_no_forward</code> 仍提供推进传输的路径。否则系统可能陷入「所有请求都等 KV，因此没有 forward；没有 forward，因此 KV 工作永远不启动」的循环。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/worker/kv_connector_model_runner_mixin.py#L35">无 forward 时也推进 connector</a></p>
+
+<figure class="diagram-figure diagram-figure--wide mc-diagram">
+<svg viewBox="0 0 840 842" role="img" aria-labelledby="mc03-sequence-title mc03-sequence-desc">
+<title id="mc03-sequence-title">一次 KV 交接：D 请求，P 写入，双方分别完成</title>
+<desc id="mc03-sequence-desc">四条泳道分别是 P 调度器、P 传输线程、D 传输线程、D 调度器。D 先分配块并等待，发送目标地址给 P；P 的 Prefill 结束后设置 ready，执行 RDMA WRITE，等待传输完成再通知 D。最后 P 释放源块引用，D 恢复调度。</desc>
+<defs>
+<marker id="mc03-control-head" viewBox="0 0 8 8" markerWidth="6" markerHeight="6" refX="7" refY="4" orient="auto"><path d="M1 1 L7 4 L1 7" class="mc-fig-line" fill="none"/></marker>
+<marker id="mc03-data-head" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto"><path d="M1 1 L7 4 L1 7 Z" class="d-accent-purple"/></marker>
+</defs>
+<text x="40" y="35" class="mc-fig-eyebrow">01 / DIRECT KV HANDOFF</text>
+<text x="40" y="66" class="mc-fig-title">D 提供目标地址，P 把 KV 写入这些位置</text>
+<path d="M40 99 H78" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<text x="90" y="104" class="mc-fig-note">控制消息</text>
+<path d="M211 99 H249" class="mc-fig-data" marker-end="url(#mc03-data-head)"/>
+<text x="261" y="104" class="mc-fig-note">KV 字节</text>
+<rect x="384" y="89" width="24" height="20" rx="3" class="mc-fig-surface"/>
+<text x="421" y="104" class="mc-fig-note">本地状态</text>
+<path d="M40 125 H800" class="mc-fig-line"/>
+<text x="110" y="154" text-anchor="middle" class="mc-fig-label">P 调度器</text>
+<text x="310" y="154" text-anchor="middle" class="mc-fig-label">P 传输线程</text>
+<text x="526" y="154" text-anchor="middle" class="mc-fig-label">D 传输线程</text>
+<text x="732" y="154" text-anchor="middle" class="mc-fig-label">D 调度器</text>
+<text x="310" y="176" text-anchor="middle" class="mc-fig-note">Worker / TE</text>
+<text x="526" y="176" text-anchor="middle" class="mc-fig-note">Worker / TE</text>
+<path d="M110 190 V769 M310 190 V769 M526 190 V769 M732 190 V769" class="mc-fig-guide"/>
+<rect x="658" y="195" width="148" height="54" rx="4" class="mc-fig-surface"/>
+<text x="732" y="217" text-anchor="middle" class="mc-fig-label">分配目标块</text>
+<text x="732" y="238" text-anchor="middle" class="mc-fig-note">等待远程 KV</text>
+<text x="629" y="275" text-anchor="middle" class="mc-fig-label">目标块号 / metadata</text>
+<path d="M726 288 H532" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<text x="418" y="321" text-anchor="middle" class="mc-fig-label">ZMQ：地址、块号、身份</text>
+<path d="M520 334 H316" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<rect x="237" y="352" width="146" height="36" rx="4" class="mc-fig-surface"/>
+<text x="310" y="375" text-anchor="middle" class="mc-fig-label">等待源数据 ready</text>
+<rect x="36" y="390" width="148" height="54" rx="4" class="mc-fig-surface"/>
+<text x="110" y="412" text-anchor="middle" class="mc-fig-label">Prefill 已完成</text>
+<text x="110" y="433" text-anchor="middle" class="mc-fig-note">继续保留源块</text>
+<text x="210" y="465" text-anchor="middle" class="mc-fig-label">源块号 + ready</text>
+<path d="M116 478 H304" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<text x="418" y="517" text-anchor="middle" class="mc-fig-label">RDMA WRITE</text>
+<path d="M316 532 H520" class="mc-fig-data" marker-end="url(#mc03-data-head)"/>
+<rect x="237" y="552" width="146" height="48" rx="4" class="mc-fig-surface"/>
+<text x="310" y="573" text-anchor="middle" class="mc-fig-label">TE 批次完成</text>
+<text x="310" y="591" text-anchor="middle" class="mc-fig-note">同步写返回成功</text>
+<text x="418" y="628" text-anchor="middle" class="mc-fig-label">ZMQ：ok_reqs</text>
+<path d="M316 642 H520" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<text x="210" y="677" text-anchor="middle" class="mc-fig-label">finished_sending</text>
+<path d="M304 691 H116" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<text x="629" y="677" text-anchor="middle" class="mc-fig-label">finished_recving</text>
+<path d="M532 691 H726" class="mc-fig-control" marker-end="url(#mc03-control-head)"/>
+<rect x="36" y="718" width="148" height="42" rx="4" class="mc-fig-surface"/>
+<text x="110" y="744" text-anchor="middle" class="mc-fig-label">释放源块引用</text>
+<rect x="658" y="718" width="148" height="42" rx="4" class="mc-fig-surface"/>
+<text x="732" y="744" text-anchor="middle" class="mc-fig-label">恢复请求调度</text>
+<path d="M40 786 H800" class="mc-fig-line"/>
+<text x="40" y="814" class="mc-fig-note">单个配对 worker 的简化时序；多 TP / PP 场景还需聚合完成计数。</text>
+</svg>
+<figcaption>细虚线传递控制，粗实线搬运数据。P 释放源块和 D 恢复计算，各自由本地调度器消费完成事件。</figcaption>
+</figure>
+
+<h2 id="handshake">D 发给 P 的到底是什么</h2>
+<p>D 先向 P 的 bootstrap 查询对应 engine 的 TP/PP worker，再按传输拓扑选择配对关系。<code>MooncakeXferMetadata</code> 携带 D 的 TE hostname/port、TP 大小和 rank、各请求的 transfer ID 与目标 block IDs，以及每个 region 的基址、块步长、有效区域长度、层名/层号/group 号。它是一份「这段数据应该写到哪里」的描述，不包含 token 对应的 K、V 张量内容。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1819">构造并发送接收 metadata</a></p>
+<p>P listener 接收并解码消息后，验证 TP 配对关系，构造本地与远端 transfer regions，并按层与 group 对齐。P 可能还没有完成这条请求的 Prefill，于是为 transfer ID 建立一个带 <code>asyncio.Event</code> 的 <code>SendBlockMeta</code>。D 早到只会等待 ready，不会迫使 P 把尚未产生的 KV 发出去。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1193">发送前的验证与等待</a></p>
+<p>P scheduler 发现 Prefill 请求以预期的长度上限结束后，<code>request_finished</code> 返回延迟释放标志，并记录源 block IDs。下一份 connector metadata 到达 worker，<code>record_send_reqs</code> 填充块号、设置过期时间并触发 ready。此刻 R 的有效 KV 仍在 P 的源块中；D 只准备好了接收位置。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L838">结束请求与延迟释放</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L2000">ready 状态发布</a>。</p>
+<p>如果 P 一结束计算就释放这些块，内存池可能立刻把它们分配给下一条请求。后台传输再读同一地址，读到的就可能是另一条请求的 KV。延迟释放保护的是这段「计算已结束、远端复制尚未完成」的时间，而不是要求 P 陪着 D 一直 Decode 到结束。</p>
+
+<h2 id="address-math">把 35 个 token 展开成真正的地址</h2>
+<p>设一个教学模型有 2 层，每个 rank 有 2 个 KV heads，head dimension 为 64，KV 使用 BF16，block size 为 16，且张量没有额外 padding。每层每块的 K+V 大小为：</p>
+<div class="math-block">\[S_{\mathrm{block}}=2\times16\times2\times64\times2=8192\ \mathrm{bytes}.\]</div>
+<p>35 个 token 需要 3 个物理块，分别容纳 16、16、3 个有效 token。假设 P 的块号是 [7, 11, 12]，D 的块号是 [3, 8, 9]。这些编号只在各自内存池内有效，P 的 7 不需要被复制成 D 的 7。connector 要做的是把逻辑序列中的第 0、1、2 块，分别建立 7→3、11→8、12→9 的映射。</p>
+<figure class="diagram-figure diagram-figure--wide mc-diagram">
+<svg viewBox="0 0 840 612" role="img" aria-labelledby="mc03-map-title mc03-map-desc">
+<title id="mc03-map-title">35 个 token 的物理块映射与传输量</title>
+<desc id="mc03-map-desc">教学算例为两层，每块16个token、每层每块8KiB。三个块分别有16、16、3个有效token。P的物理块7、11、12映射到D的3、8、9。最后两个块两端都连续，可以合并。全模型共传48KiB，四个descriptor。</desc>
+<defs><marker id="mc03-map-head" viewBox="0 0 8 8" markerWidth="7" markerHeight="7" refX="7" refY="4" orient="auto"><path d="M1 1 L7 4 L1 7 Z" class="d-accent-purple"/></marker></defs>
+<text x="40" y="35" class="mc-fig-eyebrow">02 / BLOCK MAPPING</text>
+<text x="40" y="66" class="mc-fig-title">35 个 token，占用 3 个物理块</text>
+<text x="40" y="99" class="mc-fig-note">教学算例：2 层 · 每块 16 tokens · 每层每块 8 KiB · 两端相同 TP</text>
+<path d="M40 117 H800" class="mc-fig-line"/>
+<text x="226" y="146" text-anchor="middle" class="mc-fig-label">逻辑块 0</text>
+<text x="226" y="169" text-anchor="middle" class="mc-fig-note">token 0–15</text>
+<rect x="130" y="187" width="192" height="26" rx="0" class="mc-fig-surface"/>
+<rect x="130" y="187" width="192" height="26" rx="0" class="mc-fig-blue"/>
+<path d="M142 187 V213" class="mc-fig-line"/>
+<path d="M154 187 V213" class="mc-fig-line"/>
+<path d="M166 187 V213" class="mc-fig-line"/>
+<path d="M178 187 V213" class="mc-fig-line"/>
+<path d="M190 187 V213" class="mc-fig-line"/>
+<path d="M202 187 V213" class="mc-fig-line"/>
+<path d="M214 187 V213" class="mc-fig-line"/>
+<path d="M226 187 V213" class="mc-fig-line"/>
+<path d="M238 187 V213" class="mc-fig-line"/>
+<path d="M250 187 V213" class="mc-fig-line"/>
+<path d="M262 187 V213" class="mc-fig-line"/>
+<path d="M274 187 V213" class="mc-fig-line"/>
+<path d="M286 187 V213" class="mc-fig-line"/>
+<path d="M298 187 V213" class="mc-fig-line"/>
+<path d="M310 187 V213" class="mc-fig-line"/>
+<text x="226" y="239" text-anchor="middle" class="mc-fig-note">16 / 16 个位置有效</text>
+<text x="226" y="289" text-anchor="middle" class="mc-fig-label">block 7</text>
+<path d="M226 308 V365" class="mc-fig-data" marker-end="url(#mc03-map-head)"/>
+<text x="226" y="395" text-anchor="middle" class="mc-fig-label">block 3</text>
+<text x="450" y="146" text-anchor="middle" class="mc-fig-label">逻辑块 1</text>
+<text x="450" y="169" text-anchor="middle" class="mc-fig-note">token 16–31</text>
+<rect x="354" y="187" width="192" height="26" rx="0" class="mc-fig-surface"/>
+<rect x="354" y="187" width="192" height="26" rx="0" class="mc-fig-blue"/>
+<path d="M366 187 V213" class="mc-fig-line"/>
+<path d="M378 187 V213" class="mc-fig-line"/>
+<path d="M390 187 V213" class="mc-fig-line"/>
+<path d="M402 187 V213" class="mc-fig-line"/>
+<path d="M414 187 V213" class="mc-fig-line"/>
+<path d="M426 187 V213" class="mc-fig-line"/>
+<path d="M438 187 V213" class="mc-fig-line"/>
+<path d="M450 187 V213" class="mc-fig-line"/>
+<path d="M462 187 V213" class="mc-fig-line"/>
+<path d="M474 187 V213" class="mc-fig-line"/>
+<path d="M486 187 V213" class="mc-fig-line"/>
+<path d="M498 187 V213" class="mc-fig-line"/>
+<path d="M510 187 V213" class="mc-fig-line"/>
+<path d="M522 187 V213" class="mc-fig-line"/>
+<path d="M534 187 V213" class="mc-fig-line"/>
+<text x="450" y="239" text-anchor="middle" class="mc-fig-note">16 / 16 个位置有效</text>
+<text x="450" y="289" text-anchor="middle" class="mc-fig-label">block 11</text>
+<path d="M450 308 V365" class="mc-fig-data" marker-end="url(#mc03-map-head)"/>
+<text x="450" y="395" text-anchor="middle" class="mc-fig-label">block 8</text>
+<text x="674" y="146" text-anchor="middle" class="mc-fig-label">逻辑块 2</text>
+<text x="674" y="169" text-anchor="middle" class="mc-fig-note">token 32–34</text>
+<rect x="578" y="187" width="192" height="26" rx="0" class="mc-fig-surface"/>
+<rect x="578" y="187" width="36" height="26" rx="0" class="mc-fig-blue"/>
+<path d="M590 187 V213" class="mc-fig-line"/>
+<path d="M602 187 V213" class="mc-fig-line"/>
+<path d="M614 187 V213" class="mc-fig-line"/>
+<path d="M626 187 V213" class="mc-fig-line"/>
+<path d="M638 187 V213" class="mc-fig-line"/>
+<path d="M650 187 V213" class="mc-fig-line"/>
+<path d="M662 187 V213" class="mc-fig-line"/>
+<path d="M674 187 V213" class="mc-fig-line"/>
+<path d="M686 187 V213" class="mc-fig-line"/>
+<path d="M698 187 V213" class="mc-fig-line"/>
+<path d="M710 187 V213" class="mc-fig-line"/>
+<path d="M722 187 V213" class="mc-fig-line"/>
+<path d="M734 187 V213" class="mc-fig-line"/>
+<path d="M746 187 V213" class="mc-fig-line"/>
+<path d="M758 187 V213" class="mc-fig-line"/>
+<text x="674" y="239" text-anchor="middle" class="mc-fig-note">3 / 16 个位置有效</text>
+<text x="674" y="289" text-anchor="middle" class="mc-fig-label">block 12</text>
+<path d="M674 308 V365" class="mc-fig-data" marker-end="url(#mc03-map-head)"/>
+<text x="674" y="395" text-anchor="middle" class="mc-fig-label">block 9</text>
+<text x="40" y="204" class="mc-fig-note">有效位置</text>
+<text x="40" y="289" class="mc-fig-label">P 源块</text>
+<text x="40" y="395" class="mc-fig-label">D 目标块</text>
+<path d="M40 260 H800" class="mc-fig-line"/>
+<path d="M40 414 H800" class="mc-fig-line"/>
+<path d="M130 430 V442 H322 V430 M354 430 V442 H770 V430" class="mc-fig-line"/>
+<text x="226" y="466" text-anchor="middle" class="mc-fig-label">每层 1 笔 · 8 KiB</text>
+<text x="562" y="466" text-anchor="middle" class="mc-fig-label">每层 1 笔 · 16 KiB</text>
+<text x="562" y="490" text-anchor="middle" class="mc-fig-note">两端连续，合并 [11, 12] → [8, 9]</text>
+<path d="M40 511 H800" class="mc-fig-line"/>
+<text x="40" y="544" class="mc-fig-title">48 KiB</text>
+<text x="40" y="572" class="mc-fig-note">2 层 × 3 块 × 8 KiB；末块按整块搬运</text>
+<text x="450" y="544" class="mc-fig-title">4 descriptors</text>
+<text x="450" y="572" class="mc-fig-note">2 层 × 每层 2 笔传输</text>
+</svg>
+<figcaption>细分条准确表示每块 16 个位置：末块仅 3 个有效。连续块合并减少描述符数量，不减少本例的 48 KiB 搬运量。</figcaption>
+</figure>
+<p>此快照中，普通 attention 的 K、V 已 packed 到同一个 blocks-first 张量，每层按一个完整 region 传输。第 ℓ 层的第一笔传输，以及后两个连续块合并后的传输，可以写成：</p>
+<pre><code>src = P_base[layer] + 7 * 8192
+dst = D_base[layer] + 3 * 8192
+len = 8192
+
+# 源 [11, 12] 与目标 [8, 9] 同时连续
+src = P_base[layer] + 11 * 8192
+dst = D_base[layer] + 8 * 8192
+len = 2 * 8192</code></pre>
+<p>一般形式是「region base + 物理块号 × block stride + TP 子分片偏移」。<code>_build_transfer_params</code> 按 group 取块号，必要时把逻辑块映射为 attention kernel 使用的物理块，再分别生成 <code>src_ptrs</code>、<code>dst_ptrs</code> 和 <code>lengths</code>。这些目标地址是 D 进程中的远端虚拟地址，不是 P 可直接解引用的本地指针。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1424">地址展开主循环</a></p>
+<p>本例第 3 块虽然只有 3 个有效 token，直连代码仍传输对应完整 region；attention 由序列长度限定有效位置。总量是 2 层×3 块×8192=49,152 bytes，即 48 KiB，而只计算有效 token 的理论数据量是 35×1024=35 KiB。二者相差 13 KiB。这个差值来自末块粒度，不代表多生成了 13 个 token，更不能把未使用位置当作可供另一条请求命中的缓存。</p>
+<p>本例 [11,12] 与 [8,9] 同时连续，且两端 region 的单块传输长度均为完整的 8192-byte stride、区域偏移均为零，因此满足 <code>_can_coalesce_block_transfers</code> 条件。每层得到两笔 descriptor，两层共四笔。源码中的合并条件不能简化成「块号连续」：若异构 TP 让每块只搬一个 head 子区域，长度小于 stride，或者源/目标子区域偏移非零，就需要逐块生成 descriptor，避免跨过不属于该分片的数据。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L235">合并条件</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/utils.py#L510">当前 region 分割条件</a>。</p>
+<h2 id="write-and-complete">进入 TE：同步接口如何与异步推理共存</h2>
+<p>P 将地址数组交给线程池中的 <code>_send_blocks</code>，由它调用 <code>batch_transfer_sync_write</code>。接口名中的 sync 表示该后台任务等待整批传输结果；它不表示 vLLM 主线程要在同一位置同步等待。发送端 event loop 用 <code>run_in_executor</code> 等待任务，主推理路径继续处理其他已就绪请求。每个发送线程还会绑定正确的设备，因为 CUDA 的 current device 是线程局部状态。</p>
+<p>Mooncake Python binding 将这组数组包装成 WRITE 请求：缓存或打开目标 segment，设置本地 source、目标 segment handle、远端地址和长度，分配 batch，提交后轮询批次状态。成功路径只有看到 <code>COMPLETED</code> 才释放 batch ID 并返回 0。轮询结束和「把请求放入软件队列」是不同语义；P 后续的成功通知依赖前者。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-integration/transfer_engine/transfer_engine_py.cpp#L814">同步批次包装</a>。其内部 MR、QP、RNIC 与 CQ 路径见<a href="mooncake-01-transfer-engine.html">Transfer Engine 章节</a>。</p>
+<p>binding 在某些失败状态下有重试循环，也有提交错误和总超时的直接返回路径，因此「接口内部可能重试」并不等于「一次业务请求最终保证成功」。这里的批量传输也不提供应用级事务回滚；若中途失败，D 的一部分区域可能已经被改写。上层只能在全部必需数据确认成功之后允许模型使用，不能根据部分字节到达就把请求标成 ready。</p>
+<p>P 获得返回值后，通过 ZMQ 回复 <code>ok_reqs</code> 或 <code>err_reqs</code>。如果同一批交接中仍有请求在等 Prefill，响应状态为 CONTINUE；都处理完则为 FINISH。FINISH 表示这轮响应流结束，成功与否仍需看具体请求属于哪个集合，不能只看这个枚举名字。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1318">提交数据与分类回复</a></p>
+
+<h2 id="resume">收到完成以后，D 为什么还要重算一个 token</h2>
+<p>单个 D worker 可能对应多个 P worker。每个 <code>PullReqMeta</code> 记录 <code>pull_tasks_count</code>，只有所需配对都回复成功，才把 D request ID 加入 <code>finished_recving_reqs</code>。再上一层，<code>KVOutputAggregator</code> 按预期 worker 数聚合各 rank 的完成事件。某一层、某个 rank 或某个 QP 完成，都不能代替整个请求完成。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1881">接收任务计数</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/utils.py#L53">跨 worker 聚合</a>。</p>
+<p>scheduler 消费 <code>finished_recving</code> 后，登记已完成的缓存块，再把 R 从远程等待恢复到可调度状态。到这里，D 的本地 KV 副本才进入模型可消费的生命周期；网络线程收到一条消息，还不足以直接让模型读取。若整个 prompt 已覆盖，源码仍将 <code>num_computed_tokens</code> 从 N 调整为 N−1。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/core/sched/scheduler.py#L2647">接收完成与末 token 重算</a></p>
+<p>原因在于传来的内容只有各层 K/V，没有本次采样需要的最后一层 hidden state 和 logits。对 35-token 的 R，D 从 34 个已计算 token 的状态继续，重算第 35 个 prompt token，取得下一个 token 的分布。KV 搬齐了，采样所需的输出仍要产生；这一个 token 的 forward 不代表远程缓存失效。示例 proxy 也没有把 P 生成的那个输出 token 直接转发为 D 的结果。</p>
+<p>这条 connector 的 <code>save_kv_layer</code>、<code>wait_for_layer_load</code> 和 <code>wait_for_save</code> 都是空实现；其 ready 边界来自请求完成后的交接协议，而不是逐层 CUDA event。TE 完成状态、控制 ACK、scheduler 放行和 GPU 使用之间的顺序，是软件实现的明确依赖；至于特定硬件上的 GPUDirect 可见性，还取决于实际 transport 与 CUDA/RDMA 内存语义。不能把一个 CQ completion 单独解释为任意设备、任意 stream 上都自动建立了模型计算所需的同步。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L571">空的逐层 hooks</a></p>
+
+<h2 id="release">P 何时能回收，失败时谁收尾</h2>
+<p>P 的发送记录同时维护 <code>need_send</code>、<code>sent</code> 和 <code>sending</code>，分别表示预期配对数、成功发送数和正在进行的任务数。成功计数达到要求后，P 报告 <code>finished_sending_reqs</code>，由 scheduler 释放 R 的源块引用。正常成功路径不需要等 D 用完 KV：D 后续计算使用的是自己 GPU 中的副本，不再依赖 P 的源地址。</p>
+<p>这里的「搬运」实际执行了复制，两端会短暂同时持有 R 的 KV。释放源块引用也不等于立即清空显存：block pool 减少引用计数，归零的块进入可复用队列，符合条件的前缀还可能保留缓存身份。真正需要保护的是传输期间源内容不被提前复用，而不是强求传输完成后源字节立刻消失。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/core/block_pool.py#L719">块引用与回收队列</a></p>
+<p>如果 D 取消了请求，或者始终没有来取数据，P 不能无限保留源块。<code>fetch_finished_sending_reqs</code> 检查过期时间，但只有 <code>sending == 0</code> 才清理记录并报告可释放。本快照默认 <code>VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT</code> 为 480 秒；它是此快照的配置默认值，不是论文规定的协议常数。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1751">过期检查</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/envs.py#L1732">默认超时</a>。</p>
+<p>D 已经完整命中本地缓存时也可能发送空目标块列表；D 在调度前取消时同样有通知 P 的清理路径。空列表不一定是异常，它可以表达「无需搬字节，但仍要把这次配对关闭」。反过来，如果只跳过数据传输、不完成发送侧计数，P 的显存就会一直占到超时。</p>
+<p>需要特别保留一个版本边界：本快照的直连 connector 在接收 ERROR、ZMQ 异常或 <code>err_reqs</code> 时主要记录日志与失败指标，不能仅凭通用 scheduler 中存在 invalid-block 恢复逻辑，就宣称这里会自动回退为本地 Prefill。成功路径明确，错误状态如何最终推动请求退出，还需要结合该版本上层超时和取消策略检查。诊断卡住的请求，应同时看 D 的 waiting 状态、P 的 ready/过期记录、传输返回值和错误日志。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1856">接收错误处理</a></p>
+
+<p><strong>超时退出还需要跨层核对。</strong>上面的 <code>sending == 0</code> 是 Connector 的任务计数，不能独立证明 NIC 上的 DMA 已经排空。对照本文两个快照，TE Python binding 的总超时分支调用 <code>freeBatchID</code> 后返回 −1，没有把延迟清理状态继续传给调用者；vLLM 随后减少 <code>sending</code>。而 classic TE 允许 <code>BatchCleanupDeferred</code>，其含义见第一篇。因而正常成功后的回收与失败超时后的安全复用必须分别审计，不能把上述计数条件当作已经证明的跨层释放保证。这是源码接口对照发现的边界，本文没有进行故障注入验证。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-integration/transfer_engine/transfer_engine_py.cpp#L929">TE 总超时返回</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L1362">发送任务计数归还</a>；<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-transfer-engine/src/multi_transport.cpp#L126">延迟清理契约</a>。</p>
+
+<h2 id="layout">改变命中率、TP 或模型类型，哪些步骤会改变</h2>
+<p>若 35-token 请求前 16 个 token 已在 D 本地命中，D 只提供后两个待填块。P 比较两端每个 group 的块数，取自己源块列表的相应后缀，于是只搬 11→8、12→9，教学模型的传输量由 48 KiB 降为 32 KiB。这个优化建立在「缓存覆盖的是连续前缀」与两端块语义一致的条件上，不是允许任意删除中间 token 的 KV。</p>
+<p>TP 不相同时，地址里还会出现 head 分片偏移。设 P 为 TP4、D 为 TP2，且 KV 没有复制，那么每个 D rank 的 KV region 大小是对应 P rank 的两倍；两个 P rank 分别写入 D region 的不同部分。反方向 P TP2→D TP4 则从 P region 中切出子区域写给各 D。<code>_compute_sender_transfer_plan</code> 根据 TP 比例返回是否传输、源偏移、目标偏移和长度，长度校验随后约束分片边界。它并不是把任意 TP 张量交给 TE 自动重排。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L198">异构 TP 传输计划</a></p>
+<p>普通非 MLA 模型在此 connector 中要求 HND 布局，使 head 分片拥有可计算的连续区域；复制 KV 的模型又有避免重复发送的选择分支。与此同时，<code>_align_transfer_regions</code> 按层与 group 对齐区域，混合模型不能把各 group 的 block IDs 展平成一个列表。滑动窗口只需要相应窗口，Mamba/GDN 状态槽又不同于 attention token 页；逻辑块扩展成 kernel 小块时，也只有 attention 组按对应比例展开。</p>
+<p>Mamba 路径更直接展示了「搬对字节还不够」：由于 D 要重算最后一个 token，P 需要提供前一个位置的递归状态。因此这份代码在 P 侧截去最后一个 prompt token，在 D 侧按 N−1 规划远程状态；否则把 h(N) 当成 h(N−1) 再推进一次，位置就错了。源码也注明本快照的 MambaSpec 路径验证对象为 GDN，不能外推为所有 Mamba2 模型都已验证。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L638">模型状态边界</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py#L680">N−1 状态处理</a>。</p>
+<p>即便地址长度和层号对齐，也不自动证明两端是同一个模型版本。部署仍需保证权重、tokenizer、位置编码参数、KV dtype、布局与并行语义兼容。TE 认识地址与长度，无法从一段 bytes 判断它属于哪套权重；connector 中的形状检查也不是完整的模型语义指纹。</p>
+
+<h2 id="store-path">换成共享 Store：相同的地址，外面多了一层对象生命期</h2>
+<p>Store connector 的输入语义从「这次 transfer ID」变为「哪些前缀对象可以复用」。它使用引擎生成的链式 block hash，结合模型名、TP/PCP/DCP/PP rank、group 及可选 cache prefix 组成 key。链式 hash 把前文也编码进身份：两个位置碰巧出现相同 token 片段，若前缀不同，不能仅靠局部 token 内容复用 KV。源码中的 key 元数据没有穷尽一切模型版本与 dtype 信息，因此部署命名空间仍然重要。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/data.py#L47">链式 hash 到 chunk 身份</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/data.py#L99">PoolKey 构造</a>。</p>
+<p>写路径中，worker 记录计算 stream 上的 CUDA event，后台发送线程先等待 event，再调用 <code>batch_put_from_multi_buffers(keys, addrs, sizes, ...)</code>。一个 key 可以对应多个分散的本地张量区域，Store 接收的是指针列表与长度列表。随后才进入上一章的分配副本、TE 写入、发布完成协议。这里确实有明确 event 同步，不能把它移植成直连 connector 已存在的逐层同步。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/worker.py#L1636">I/O 投递与 event 记录</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/worker.py#L917">写前等待与 put</a>。</p>
+<p>下一条请求到来时，scheduler 查共享池的连续可用前缀，扣除本地命中的 token，再申请目标块。接收线程用前缀 hash 构造对象 key，用本地 block IDs 与张量布局生成各层目标地址，再调用 <code>batch_get_into_multi_buffers</code> 将对象读进 GPU。key 回答「读哪份内容」，本地地址回答「放到哪里」；Store 中的副本和请求新取得的 GPU 副本各有自己的生命期。<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/scheduler.py#L81">共享前缀命中</a>；<a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/worker.py#L1039">key 与目标地址的构造</a>。</p>
+<p>源副本在远程 DRAM、且硬件支持相应路径时，可以经 GPUDirect RDMA 直接搬进 GPU；源副本在磁盘时，还要经过相应的磁盘 I/O 和 staging。对象 API 相同，不代表每一层存储都走相同的数据路径。</p>
+<p>这条 Store 路径还会记录加载失败的 block IDs，并经 connector output 交给通用 scheduler 处理，和前面直连 connector 的错误处理不能混为一谈。它的加载与存储工作在本快照的 <code>get_finished</code> 中投递，以便放在模型计算已发起之后重叠执行；同名的 <code>start_load_kv</code> 和 <code>wait_for_save</code> 在这个实现中又是空函数。理解接口名称之后，还需要检查每个实现究竟在哪个 hook 做实际工作。</p>
+<p>在 PD 加共享池的组合中，路径还受到 MultiConnector 的编排约束。vLLM 2026 年 5 月的官方技术博客明确描述：当时由 P 从共享池取前缀，再通过 PD connector 交给 D；D 可以向池中写入，但不直接从池读取。它提出的多路径加载属于后续工作。因而「Store 支持 get」不足以推导「某个 PD 部署里的 D 已同时从 P 和 Store 拉取」。应当把博客版本、connector 配置和真实调度路径一起看。<a href="https://vllm.ai/blog/2026-05-06-mooncake-store">vLLM 官方集成博客</a></p>
+
+<h2 id="latency">一份 KV 的搬运时间，最后落在哪些账上</h2>
+<p>在无重叠的简化情况下，可以把 D 观察到的交接延迟拆为等待 P 产生数据、发现与控制交互、准备地址描述符、数据搬运、完成聚合及下一轮调度等待。数据搬运项的粗下界是字节量除以有效带宽，但完整 TTFT 还包含前面的模型计算与后面的采样、响应链；热连接、批量提交和与其他请求重叠，又会改变哪些项进入关键路径。</p>
+<div class="math-block">\[T_{\mathrm{handoff}}\approx T_{\mathrm{wait\text{-}P}}+T_{\mathrm{control}}+T_{\mathrm{descriptors}}+\frac{B_{\mathrm{KV}}}{BW_{\mathrm{effective}}}+T_{\mathrm{completion/schedule}}.\]</div>
+<p>例如纯为估算设有效带宽为 25 GB/s，则上面 48 KiB 的串行字节时间约为 1.97 微秒。这个数不是系统实测延迟，且不含握手、PCIe、CPU 准备、CQ 轮询和调度周期。小请求里固定开销可能更显著；长上下文里，末块浪费比例变小，字节总量与 descriptor 数量却持续增长。优化对象必须先落到具体项上：减少重复 Prefill、减少需要搬的块、压低描述符成本或提升有效带宽，改善的是不同部分。</p>
+<p>观察指标时也要认清发起侧：这份直连实现由 P 记录成功传输时间、字节数和 descriptor 数，D 主要记录接收失败。只在 D 搜索成功传输带宽，可能把一个正常工作的系统误判为没有搬运。一次可解释的追踪应能从 transfer ID 关联到两端块号、字节数、TE 结果和调度状态，最后落在「P 的源块何时归还、D 的目标块何时被计算使用」这两个事件上。</p>
+
+<section class="references-section" aria-label="参考与源码"><h2>参考与源码</h2><ol class="reference-list">
+<li><a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py">vLLM MooncakeConnector · 固定提交</a><span>本文直连传输、地址映射、完成计数及延迟释放的主要源码。</span></li>
+<li><a href="https://github.com/vllm-project/vllm/blob/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/v1/core/sched/scheduler.py">vLLM V1 Scheduler</a><span>目标块分配、远程等待、完成放行及末 token 重算。</span></li>
+<li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-integration/transfer_engine/transfer_engine_py.cpp">Mooncake Transfer Engine Python binding</a><span>同步批量 WRITE 的请求构造、状态等待与失败边界。</span></li>
+<li><a href="https://github.com/vllm-project/vllm/tree/2dfb8ba59098eb489197e1b4c643addffd51592e/vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store">vLLM Mooncake Store Connector</a><span>对象 key、分散张量地址、异步写读及加载失败上报。</span></li>
+<li><a href="https://vllm.ai/blog/2026-05-06-mooncake-store">Serving Agentic Workloads at Scale with vLLM x Mooncake</a><span>官方技术博客，发布于 2026-05-06；本文仅以它说明当时 MultiConnector 的组合路径。</span></li>
+<li><a href="mooncake-architecture-overview.html">Mooncake 架构总览</a><span>回到计算调度、对象管理和传输的职责边界。</span></li>
+<li><a href="mooncake-02-store-protocol.html">Mooncake Store：对象协议</a><span>继续追踪共享池中的写入可见性、租约与副本生命期。</span></li>
+</ol></section>
+</section>
+<nav class="mc-chapter-nav" aria-label="章节导航"><a href="mooncake-02-store-protocol.html">← 02 · 对象与可读性</a><a href="mooncake-04-cache-scheduling.html">04 · 索引与性能边界 →</a></nav>
+<section class="comments-section" id="comments" aria-label="Discussion"><div class="comments-header"><h2>Discussion</h2></div><div id="utterances-container" class="utterances-container"></div><noscript>请启用 JavaScript 后查看评论区。</noscript></section>
+</article></div></main>
+<footer class="site-footer"><span class="footer-credit"><span class="footer-prefix">© 2026 by</span><a href="../../index.html" class="footer-brand"><span>MOFANG</span></a></span></footer>
+<script src="../../app.js?v=65"></script><script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script><script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+<script src="../../assets/mooncake/reader.js?v=2"></script>
+</body></html>

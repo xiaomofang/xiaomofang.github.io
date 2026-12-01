@@ -112,6 +112,22 @@
 
     <section id="blog" class="section">
       <div class="post-list" id="post-list">
+        <article class="post-card" data-category="inference" data-keywords="mooncake inference-systems pd-disagg hardware" data-date="2026-11-30" data-title="Mooncake 00 · 让 KV 成为可以流动的计算结果">
+<a href="posts/inference/mooncake-architecture-overview.html" class="post-card-link"><div class="post-meta-row"><span class="post-tag">Inference · Mooncake 00</span></div><h3 class="post-title">Mooncake 00 · 让 KV 成为可以流动的计算结果</h3><p class="post-excerpt">从 32K 上下文算出 4 GiB KV，区分完整服务架构、Transfer Engine、Store 与 Connector，建立两条 KV 路径和关键创新的因果关系。</p><p class="post-card-stats">2026年11月30日 · 16 分钟 · 4606 字 · MOFANG</p></a>
+<div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button><button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button></div></article>
+        <article class="post-card" data-category="inference" data-keywords="mooncake inference-systems pd-disagg hardware" data-date="2026-11-30" data-title="Mooncake 01 · 一块 KV 怎样穿过 Transfer Engine 与 RDMA">
+<a href="posts/inference/mooncake-01-transfer-engine.html" class="post-card-link"><div class="post-meta-row"><span class="post-tag">Inference · Mooncake 01</span></div><h3 class="post-title">Mooncake 01 · 一块 KV 怎样穿过 Transfer Engine 与 RDMA</h3><p class="post-excerpt">从内存注册、Segment 和地址开始，逐层追踪 RNIC 选择、QP、WR、CQ、重试和缓冲区回收，澄清 classic TE 的真实边界。</p><p class="post-card-stats">2026年11月30日 · 20 分钟 · 5921 字 · MOFANG</p></a>
+<div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button><button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button></div></article>
+        <article class="post-card" data-category="inference" data-keywords="mooncake inference-systems pd-disagg hardware" data-date="2026-11-30" data-title="Mooncake 02 · 一份 KV 怎样成为可读对象">
+<a href="posts/inference/mooncake-02-store-protocol.html" class="post-card-link"><div class="post-meta-row"><span class="post-tag">Inference · Mooncake 02</span></div><h3 class="post-title">Mooncake 02 · 一份 KV 怎样成为可读对象</h3><p class="post-excerpt">沿 PutStart、数据写入、PutEnd 和 Get 的源码，理解 Replica 状态、读租约、失败回滚、淘汰以及多副本的容错边界。</p><p class="post-card-stats">2026年11月30日 · 19 分钟 · 5528 字 · MOFANG</p></a>
+<div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button><button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button></div></article>
+        <article class="post-card" data-category="inference" data-keywords="mooncake inference-systems pd-disagg hardware" data-date="2026-11-30" data-title="Mooncake 03 · 一次 KV Cache 的完整搬运">
+<a href="posts/inference/mooncake-03-kv-journey.html" class="post-card-link"><div class="post-meta-row"><span class="post-tag">Inference · Mooncake 03</span></div><h3 class="post-title">Mooncake 03 · 一次 KV Cache 的完整搬运</h3><p class="post-excerpt">跟随 vLLM 请求经过目标 block 分配、元数据交换、P 端 WRITE、D 端恢复与源缓存释放，逐步核对地址和异步状态。</p><p class="post-card-stats">2026年11月30日 · 23 分钟 · 6842 字 · MOFANG</p></a>
+<div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button><button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button></div></article>
+        <article class="post-card" data-category="inference" data-keywords="mooncake inference-systems pd-disagg hardware" data-date="2026-11-30" data-title="Mooncake 04 · 有了共享 KV，怎样才能真的更快">
+<a href="posts/inference/mooncake-04-cache-scheduling.html" class="post-card-link"><div class="post-meta-row"><span class="post-tag">Inference · Mooncake 04</span></div><h3 class="post-title">Mooncake 04 · 有了共享 KV，怎样才能真的更快</h3><p class="post-excerpt">从 C++ Conductor 的连续前缀、DP rank 和分层命中，推导路由、预取与重算的成本，并解释有效带宽和 SLO 内吞吐。</p><p class="post-card-stats">2026年11月30日 · 13 分钟 · 3719 字 · MOFANG</p></a>
+<div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button><button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button></div></article>
+
         <article class="post-card" data-category="inference training hardware-kernels" data-keywords="quantization inference-systems hardware training" data-date="2026-11-30" data-title="从 48 字节模型出发：看懂精度、量化与 KV Cache">
           <a href="posts/inference/llm-precision-dataflow.html" class="post-card-link">
             <div class="post-meta-row"><span class="post-tag">Inference · 精度与数据流</span></div>
@@ -334,25 +350,6 @@
           <div class="post-card-keywords">
             <button class="post-keyword-chip" data-keyword="speculative" type="button">投机推理</button>
             <button class="post-keyword-chip" data-keyword="training" type="button">训练</button>
-          </div>
-        </article>
-
-        <article class="post-card" data-category="inference" data-keywords="pd-disagg mooncake inference-systems hardware" data-date="2026-09-07" data-title="Mooncake 学习（0）：架构总览与源码阅读地图">
-          <a href="posts/inference/mooncake-architecture-overview.html" class="post-card-link">
-            <div class="post-meta-row">
-              <span class="post-tag">Inference</span>
-            </div>
-            <h3 class="post-title">Mooncake 学习（0）：架构总览与源码阅读地图</h3>
-            <p class="post-excerpt">
-              结合官方文档与源码学习手册，梳理 Mooncake 的 KVCache、PD 分离、Transfer Engine、RDMA、Store、分层存储、高可用与端到端数据流。
-            </p>
-            <p class="post-card-stats">2026年9月7日 · 55 分钟 · 3650 字 · MOFANG</p>
-          </a>
-          <div class="post-card-keywords">
-            <button class="post-keyword-chip" data-keyword="pd-disagg" type="button">PD 分离</button>
-            <button class="post-keyword-chip" data-keyword="mooncake" type="button">Mooncake</button>
-            <button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button>
-            <button class="post-keyword-chip" data-keyword="hardware" type="button">硬件与 Kernel</button>
           </div>
         </article>
 

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script>(function(){try{var s=localStorage.getItem("yichuan-theme");document.documentElement.setAttribute("data-theme",s||(matchMedia("(prefers-color-scheme: dark)").matches?"night":"day"));}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../styles.css?v=65" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <title>Mooncake 02 · 一份 KV 怎样成为可读对象</title>
+  <meta name="description" content="逐函数拆解 Mooncake Store 的 Segment、Replica、Slice、PutStart/PutEnd/PutRevoke、Get 与读租约，解释数据完成和对象可见的差别，以及副本、零拷贝和故障边界。" />
+<link rel="stylesheet" href="../../assets/pymotor/reader.css?v=4"/>
+<link rel="stylesheet" href="../../assets/mooncake/reader.css?v=2"/>
+</head>
+<body class="pymotor-post mooncake-post">
+  <header class="site-header"><div class="header-inner"><a href="../../index.html" class="logo"><span class="logo-dot"></span><span class="logo-text">MOFANG</span></a><div class="header-actions"><nav class="site-nav"><a href="../../index.html">← 首页</a></nav><button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button></div></div></header>
+  <main class="site-main"><div class="pm-reader-layout"><aside class="pm-rail"><details open><summary>Mooncake · 阅读路径</summary><ol><li><a href="mooncake-architecture-overview.html"><span>00</span><span>系统与设计动机</span></a></li><li><a href="mooncake-01-transfer-engine.html"><span>01</span><span>传输引擎与 RDMA</span></a></li><li><a href="mooncake-02-store-protocol.html" aria-current="page"><span>02</span><span>对象与可读性</span></a></li><li><a href="mooncake-03-kv-journey.html"><span>03</span><span>一次 KV 完整搬运</span></a></li><li><a href="mooncake-04-cache-scheduling.html"><span>04</span><span>索引与性能边界</span></a></li></ol><small>同一份 KV：计算、命名、搬运、可见与复用。</small></details></aside><article class="post-page">
+    <header class="post-page-header">
+      <p class="pm-kicker">MOONCAKE / 系统剖面 02</p>
+      <h1 class="post-page-title">一份 KV 怎样成为可读对象</h1>
+      <p class="post-lead">网卡报告传输完成以后，另一个推理实例仍然不能直接复用这份 KV。它还需要知道对象是否已经发布、地址能保持有效多久，以及读取失败时该相信什么。本篇沿 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L1957">Client::Put</a> 和 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L1380">Client::Get</a>，把这些条件连接成完整的对象协议。</p>
+      <div class="post-page-keywords"><a class="post-keyword-chip" href="../../index.html?keyword=mooncake">Mooncake</a><a class="post-keyword-chip" href="../../index.html?keyword=pd-disagg">PD 分离</a><a class="post-keyword-chip" href="../../index.html?keyword=inference-systems">推理框架</a></div>
+      <p class="post-page-meta" data-date="2026-11-30" data-author="MOFANG" data-minutes=""></p>
+
+    <details class="mc-version-note" aria-label="源码版本边界"><summary>源码基线 b198a191 · 非最新版本 · 展开版本说明</summary><div class="mc-version-body"><strong>本文是固定源码快照解析。</strong> Mooncake 基线为 <a href="https://github.com/kvcache-ai/Mooncake/tree/b198a1915bce6006081281af798c4e8000400280">b198a191 · 2026-10-12</a>，并非最新版本。2026-11-30 核验时，上游 main 为 <a href="https://github.com/kvcache-ai/Mooncake/commit/630530bdb18f4c6e54ec62deea787c3010c3cac4">630530bd</a>。文中的函数行为、默认值与限制均以基线为准；上游变化见<a href="mooncake-architecture-overview.html#version-delta">版本差异说明</a>。</div></details>
+</header>
+    <details class="pm-toc"><summary>本篇目录</summary><ol><li><a href="#why-store">1. 搬到远端，并不等于存成对象</a></li><li><a href="#objects">2. Key、Replica、Segment、Slice 各保存什么</a></li><li><a href="#mount">3. 为什么内存注册和资源挂载要分开</a></li><li><a href="#put">4. Put 的三个阶段，怎样建立可见性</a></li><li><a href="#worked-example">5. 手算一次 6 MiB 对象的写入</a></li><li><a href="#get">6. Get 返回字节之前，先获得一个有期限的位置快照</a></li><li><a href="#failure">7. 三类容易误读的成功与失败</a></li><li><a href="#zero-copy">8. 「零拷贝」要沿着调用接口数</a></li><li><a href="#eviction-ha">9. 租约、pin、盘副本和 HA 保护不同的东西</a></li><li><a href="#back-to-kv">10. Store 的成功，如何成为一次可用的 KV 命中</a></li></ol></details>
+<section class="post-page-content">
+      <h2 id="why-store">1. 搬到远端，并不等于存成对象</h2>
+      <p>Prefill 实例 A 算出了一段前缀的 KV，数据还放在 A 的两块源 buffer 中。A 想把它存到 B，供未来落到 C 的请求复用。Transfer Engine 能把字节写进 B 的已注册内存，但 C 仍有三个问题：按什么名字查这份 KV，A 是否已经写完，读完之前 B 会不会回收这块地址？</p>
+      <p>Store 为这次搬运补上对象协议：key 用来查副本，副本状态决定能否读取，租约约束读取期间的正常回收。下文固定跟踪单 key、普通内存副本的 Put/Get：A 持有源 buffer，B 持有托管存储区域，C 持有接收 buffer。三处内存各有自己的生命期，写入 B 并不会把 A 的指针转交给 C。字节怎样跨机器移动，可以接着上一章的传输路径理解。 <a href="mooncake-01-transfer-engine.html">上一章的 Transfer Engine</a></p>
+      <p>如果所有 KV 都经 Master 转发，更多存储节点并不能消除 Master 的带宽瓶颈：写入和读取都会把大块数据挤到同一个中间节点。Mooncake 让 Master 只处理名称、位置、状态和租约，Client 则直接访问持有内存的节点。对象从 1 MiB 增长到 100 MiB，Master 不必额外转发那 99 MiB；对象数量增长带来的查询与元数据压力仍然存在。</p>
+      <p>这个拆分也带来一项协议责任：Master 既不接收对象字节，就不能以自己的网络收包完成来判断对象已写好。它必须先保留写入位置，再等真正执行传输的 Client 报告完成。这正是后面 PutStart 与 PutEnd 分开的原因。</p>
+
+      <h2 id="objects">2. Key、Replica、Segment、Slice 各保存什么</h2>
+      <p>先给这些名字分配具体含义。<strong>Key 是对象身份</strong>，本快照的 Master 还将 tenant 纳入对象身份。Store 将 value 视为字节；模型版本、token 前缀、层号、并行 rank、KV dtype 是否需要编码进 key，属于上层的命名约定。把不同模型或不同布局的字节映射成同一个 key，再完整地读回来，并不会让它们成为可互换的 KV。</p>
+      <p><strong>Replica 是同一对象的一份副本</strong>。内存副本描述符包含承载数据的 buffer 描述；盘副本则有相应文件或后端描述。副本状态定义了 INITIALIZED、PROCESSING、COMPLETE 等枚举。本文写路径直接关心 PROCESSING→COMPLETE：申请到空间后要先写数据，发布以后才进入可读集合。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/include/replica.h#L52">ReplicaStatus 与 ReplicateConfig</a></p>
+      <p><strong>Segment 是 B 贡献给 Store 分配的资源区域</strong>，保存 UUID、逻辑名称、基址、长度、TE endpoint、协议和 host identity。逻辑名称参与分配偏好，TE endpoint 用于传输寻址；Store Segment 的 UUID 与 TE 打开远端后得到的 handle 属于不同层。</p>
+      <p><strong>Slice 描述调用者本地的一段连续内存</strong>，只有指针和长度。写入时，它指向 A 的源 buffer；读取时，它可以指向 C 的接收 buffer。一个对象可由多个 Slice 提供或接收，因此对象身份不依赖某个调用者的具体地址。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/include/types.h#L430">Slice 与 Segment 定义</a></p>
+      <p>特别容易混淆的是 Slice 的数量。此版本的 <code>MasterClient::PutStart</code> 会将所有 slice 长度加起来，把总长度传给 Master。应用层的两个 Slice，并不意味着 Master 为每份内存副本维护两个独立对象，也不意味着底层 RDMA 只会产生两个 work request。应用 buffer 分段、Store 副本分配、TE 网络切片是不同层次。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_client.cpp#L661">slice_lengths 如何变成 total_slice_length</a></p>
+
+      <h2 id="mount">3. 为什么内存注册和资源挂载要分开</h2>
+      <p>B 贡献内存前，<code>MountSegmentAndGetId</code> 先检查区域是否与已有挂载重叠，再调用 TE 的 <code>registerLocalMemory</code>。这使传输层认识这段地址，建立对应协议所需的注册信息。随后 Client 构造 Segment，调用 Master 的 <code>MountSegment</code>，让对象分配器知道「这段内存可以分配给 Store 对象」。最后才将它记入本地的 mounted segments 集合。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L3872">MountSegmentAndGetId 完整实现</a></p>
+      <p><code>Client::RegisterLocalMemory</code> 只做传输层注册。A 的输入 buffer、C 的输出 buffer 可以参与通信，却不必成为共享池容量。这两种操作对应不同授权：注册表示「传输层可以访问这段地址」，挂载还表示「Master 可以从这段区域分配对象空间」。把两者分开，调用者才能独立管理输入、输出与贡献给 Store 的内存。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L4057">RegisterLocalMemory</a></p>
+      <p>这也说明「Client」是库中的角色名称，未必表示只消费存储。一个进程可以发起 Put/Get，也可以贡献 Segment，还可以两者兼有。独立 Store 服务与嵌入式 Client 的进程布局不同，但都要维持同一个边界：存储资源的所有者负责让内存活着，Master 负责分配和索引，TE 负责可达性与搬运。</p>
+
+      <h2 id="put">4. Put 的三个阶段，怎样建立可见性</h2>
+      <p>现在 A 准备写入。它首先需要 B 中一段可用空间，但这段空间在写完前不能被 C 当作有效 KV。<code>Client::Put</code> 收集 Slice 长度，按配置计算可选校验和，再调用 <code>PutStart</code>。Master 检查对象身份、已有状态与分配条件，新对象通过 <code>AllocateAndInsertMetadata</code> 建立元数据并返回实际分配出的副本描述。</p>
+      <p>此时 KV 仍只在 A 的源 buffer 中；B 的地址已分配给在途写入，副本处于 PROCESSING。假如这个时刻就允许 C 读取，它可能看到尚未写入的内容；假如等写完后才申请位置，A 又无处可写。先分配但暂不发布，使这两个要求能够同时满足。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L5509">MasterService::PutStart</a></p>
+      <figure class="diagram-figure diagram-figure--wide mc-diagram">
+        <svg viewBox="0 0 840 600" role="img" aria-label="Store Put 的控制与数据时序：A 申请对象位置后直接写入 B；A 本地确认 CQ 或 future 完成，再向 Master 发布对象">
+          <defs>
+            <marker id="store-put-control" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M1 1 L7 4 L1 7" class="mc-fig-control"/></marker>
+            <marker id="store-put-data" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M1 1 L7 4 L1 7" class="mc-fig-data"/></marker>
+          </defs>
+          <text x="32" y="31" class="mc-fig-eyebrow">01 / WRITE &amp; PUBLISH</text>
+          <text x="32" y="61" class="mc-fig-title">先完成数据写入，再发布对象</text>
+          <text x="32" y="87" class="mc-fig-note">控制面只处理位置与状态；KV 字节直接从 A 到 B。</text>
+          <text x="124" y="131" text-anchor="middle" class="mc-fig-label">A · 写入 Client</text>
+          <text x="438" y="131" text-anchor="middle" class="mc-fig-label">Master · 元数据</text>
+          <text x="740" y="131" text-anchor="middle" class="mc-fig-label">B · 存储内存</text>
+          <path d="M32 151 H808" class="mc-fig-line"/>
+          <path d="M124 151 V515 M438 151 V515 M740 151 V515" class="mc-fig-guide"/>
+          <text x="32" y="195" class="mc-fig-eyebrow">01</text>
+          <text x="281" y="181" text-anchor="middle" class="mc-fig-label">PutStart(key, size, config)</text>
+          <path d="M124 194 H438" class="mc-fig-control" marker-end="url(#store-put-control)"/>
+          <circle cx="438" cy="194" r="4" class="mc-fig-blue"/>
+          <text x="459" y="217" class="mc-fig-label">PROCESSING</text>
+          <text x="459" y="239" class="mc-fig-note">空间已分配 · 尚不可读</text>
+          <text x="281" y="264" text-anchor="middle" class="mc-fig-note">返回 endpoint + address</text>
+          <path d="M438 277 H124" class="mc-fig-control" marker-end="url(#store-put-control)"/>
+          <text x="32" y="330" class="mc-fig-eyebrow">02</text>
+          <text x="432" y="312" text-anchor="middle" class="mc-fig-label">TransferWrite · KV 数据</text>
+          <path d="M124 327 H740" class="mc-fig-data" marker-end="url(#store-put-data)"/>
+          <circle cx="124" cy="371" r="7" class="mc-fig-purple"/>
+          <text x="146" y="369" class="mc-fig-label">A 本地观察传输完成</text>
+          <text x="146" y="392" class="mc-fig-note">CQ / future 完成结果</text>
+          <text x="32" y="447" class="mc-fig-eyebrow">03</text>
+          <text x="281" y="430" text-anchor="middle" class="mc-fig-label">PutEnd(key)</text>
+          <path d="M124 444 H438" class="mc-fig-control" marker-end="url(#store-put-control)"/>
+          <circle cx="438" cy="444" r="5" class="mc-fig-purple"/>
+          <text x="459" y="467" class="mc-fig-label">COMPLETE</text>
+          <text x="459" y="490" class="mc-fig-note">副本已发布 · 可供读取</text>
+          <path d="M32 535 H808" class="mc-fig-line"/>
+          <text x="32" y="562" class="mc-fig-label">失败时由 Client 请求 PutRevoke</text>
+          <text x="32" y="584" class="mc-fig-note">没有正常结束的写入，还需要相应的超时清理机制。</text>
+        </svg>
+        <figcaption>长箭头承载 KV；A 侧的完成节点表示本地观察结果，不表示 B 向 A 发送应用层完成 RPC。</figcaption>
+      </figure>
+      <p>A 拿到地址后，逐个对内存副本执行 <code>TransferWrite</code>，提交 WRITE 并等待 future 的完成结果。本文单 key 路径是逐副本同步调用；批量路径另外组织提交与等待，不能把单 key 时序直接画成副本并行写入。</p>
+      <p>等待期间，A 的源 buffer 必须保持有效且内容稳定，B 的目标区域也不能复用。数据完成后，B 才拥有完整字节；它还没有因此自动变成可发现的对象。Master 不读取 Client 的 CQ，也不逐字节验证目标内存，下一步需要由 Client 提交发布声明。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L2031">逐副本 TransferWrite</a></p>
+      <p><code>DetermineFinalizeDecision</code> 汇总传输结果。在本文的普通内存路径中，全部实际分配副本传输成功才选择 PutEnd；任一失败则选择 PutRevoke。Master 的 PutEnd 校验发起者身份与在途写状态，再把相应 PROCESSING 副本标记为 COMPLETE，使它们进入可读集合。</p>
+      <p>因此这里有两个先后发生的事实：传输层确认「字节已经写好」，对象协议确认「读者现在可以发现并读取它」。分开这两个时刻，才能在一份副本已写完、另一份仍在写时保持对读者隐藏。这里依赖参与 Client 遵守完成后再提交的协议，并非 Master 独立证明每个字节都正确。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L365">完成决策</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L5709">PutEnd 的身份与状态检查</a></p>
+      <p>「实际分配」还可能少于请求数量。本快照的普通内存模式允许非空的部分分配结果，再要求这些已分配副本全部写入成功；<code>replica_num=2</code> 不能单独证明已保存两份副本。混合内存与 NoF 的 flexible dual 模式甚至允许一种介质成功后提交它，并撤销失败的另一种介质。副本目标、分配结果和发布条件是三项不同保证。</p>
+
+      <h2 id="worked-example">5. 手算一次 6 MiB 对象的写入</h2>
+      <p>取一个教学例子：key 为 <code>modelA/prefix42/rank0</code>，输入由 Slice 0 的 4 MiB 和 Slice 1 的 2 MiB 组成。假设 Master 实际返回 B、D 两个内存副本，B 的对象基址为 <code>0x10000000</code>。对象总长是 6,291,456 字节；MasterClient 向 Master 发送的是这个总长度。</p>
+      <p>TransferSubmitter 打开 B 的 TE endpoint，得到传输层 segment handle，再把本地分散输入映射到远端连续地址。Slice 0 对应远端 <code>0x10000000</code>，长度 <code>0x400000</code>；Slice 1 对应 <code>0x10400000</code>，长度 <code>0x200000</code>，最终地址区间结束于 <code>0x10600000</code>。另一个副本 D 使用它自己的基址重复映射。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/transfer_task.cpp#L1790">openSegment 与逐 Slice 地址推进</a></p>
+      <pre><code>// 对本快照 TE 内存路径的简化表达；省略错误处理和 backend 分支
+offset = 0
+for each slice:
+    request.opcode        = WRITE
+    request.source        = slice.ptr
+    request.target_id     = openSegment(replica.endpoint)
+    request.target_offset = replica.base + offset
+    request.length        = slice.size
+    offset += slice.size
+submit(requests)
+wait_until_data_complete()</code></pre>
+      <p>这里的 <code>target_offset</code> 实际装入远端基址加偏移后的地址，并非永远从零起算的数组下标。对 READ 请求，同一个 <code>source</code> 字段保存的是本地接收 buffer；方向由 opcode 决定。忽略这一点，照字段名解读代码，就容易把读路径的箭头画反。</p>
+      <p>若两个副本都在远端，仅写入的逻辑有效载荷就是 12 MiB，忽略协议开销和校验读取。C 随后从其中一份读 6 MiB，本次「存一次、读一次」的数据面载荷合计为 18 MiB。对比只把 6 MiB 从 P 交给 D 的直接路径，Store 增加了副本与共享池访问成本；它的收益来自之后的复用、容量扩展和故障替代来源，而不是凭空减少第一次写读的数据量。</p>
+
+      <h2 id="get">6. Get 返回字节之前，先获得一个有期限的位置快照</h2>
+      <p>稍后请求落到 C。它拥有自己的接收 buffer，却只有对象 key，没有 B 的有效地址。<code>Client::Get(key, slices)</code> 先调用 Query；Query 在发送 RPC 前记录本地 steady clock，再请求 Master 的 <code>GetReplicaList</code>。Master 筛出可读副本并授予读租约，返回位置与 TTL。无可读副本时，则可能返回 OBJECT_NOT_FOUND 或 REPLICA_IS_NOT_READY。</p>
+      <p>为什么返回地址还要附带租约？查询结束后，Master 并不跟随每次 RDMA 读取。如果 C 拿到地址后停顿，B 的空间可能在之后的正常淘汰中被分给另一个对象。租约为这份位置快照保留一段读取窗口，避免回收者与当前读者争用同一地址；它不会让故障节点重新可达。Client 使用「发出查询时刻 + TTL」作为本地截止时间，将查询往返也计入预算。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L1239">Client::Query</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L4832">MasterService::GetReplicaList</a></p>
+      <p>本快照的单 key Get 使用 <code>FindFirstCompleteReplica</code> 选出第一份 COMPLETE 副本。有可用的本地 hot cache 时，内存读可以被重定向；否则按副本类型执行 TransferRead 或 DFS 读取。数据流是 B 的对象区域→C 的接收 buffer，Master 不经手这些字节。</p>
+      <p>传输成功后，Get 做可选 checksum 验证，返回前再检查 QueryResult 的租约。网络完成只说明请求的地址范围已被读取；租约检查还要确认这次读取没有越过原有的回收保护窗口。两个条件都满足，才能把 C 中的字节交给上层当作成功读取的对象。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L1380">单 key Get 的完整顺序</a></p><aside class="aside-card"><strong>上游变化 · 630530bd：</strong>新版 Get 已引入面向目标缓冲区的 HCA/拓扑感知副本选择，并新增读前 lease 检查；不适用亲和选择时仍可能回退到首个完整副本。下文继续解释 b198a191 的路径。<a href="https://github.com/kvcache-ai/Mooncake/blob/630530bdb18f4c6e54ec62deea787c3010c3cac4/mooncake-store/src/client_service.cpp#L660">新版副本选择器</a>；<a href="mooncake-architecture-overview.html#version-delta">完整版本边界</a>。</aside>
+      <figure class="diagram-figure diagram-figure--wide mc-diagram">
+        <svg viewBox="0 0 840 462" role="img" aria-label="Get 租约的两个时间线案例：TTL 为100毫秒，查询耗时20毫秒；读取和校验70毫秒时总计90毫秒成功，耗时90毫秒时总计110毫秒返回LEASE_EXPIRED">
+          <text x="32" y="31" class="mc-fig-eyebrow">02 / READ LEASE</text>
+          <text x="32" y="61" class="mc-fig-title">位置快照带着一份时间预算</text>
+          <text x="32" y="87" class="mc-fig-note">教学设定：TTL = 100 ms；查询往返耗时 = 20 ms。横轴单位：毫秒。</text>
+          <text x="214" y="124" text-anchor="middle" class="mc-fig-note">发起 Query</text>
+          <text x="310" y="124" text-anchor="middle" class="mc-fig-note">得到副本</text>
+          <text x="694" y="124" text-anchor="middle" class="mc-fig-label">租约截止</text>
+          <path d="M214 142 H772" class="mc-fig-line"/>
+          <path d="M214 137 V147 M310 137 V147 M646 137 V147 M694 137 V147 M742 137 V147" class="mc-fig-line"/>
+          <text x="214" y="165" text-anchor="middle" class="mc-fig-note">0</text>
+          <text x="310" y="165" text-anchor="middle" class="mc-fig-note">20</text>
+          <text x="646" y="165" text-anchor="middle" class="mc-fig-note">90</text>
+          <text x="694" y="165" text-anchor="middle" class="mc-fig-note">100</text>
+          <text x="742" y="165" text-anchor="middle" class="mc-fig-note">110</text>
+          <path d="M214 178 V358 M310 178 V358" class="mc-fig-guide"/>
+          <path d="M694 178 V358" class="mc-fig-control" stroke-dasharray="5 5"/>
+          <text x="32" y="228" class="mc-fig-label">期限内完成</text>
+          <text x="32" y="251" class="mc-fig-note">20 + 70 = 90 ms</text>
+          <text x="262" y="205" text-anchor="middle" class="mc-fig-note">查询</text>
+          <text x="478" y="205" text-anchor="middle" class="mc-fig-note">传输 + 校验 · 70 ms</text>
+          <rect x="214" y="219" width="96" height="8" rx="4" class="mc-fig-surface"/>
+          <rect x="310" y="219" width="336" height="8" rx="4" class="mc-fig-purple"/>
+          <circle cx="646" cy="223" r="6" class="mc-fig-purple"/>
+          <text x="646" y="252" text-anchor="end" class="mc-fig-label">返回成功</text>
+          <text x="32" y="320" class="mc-fig-label">超过截止时间</text>
+          <text x="32" y="343" class="mc-fig-note">20 + 90 = 110 ms</text>
+          <text x="262" y="297" text-anchor="middle" class="mc-fig-note">查询</text>
+          <text x="526" y="297" text-anchor="middle" class="mc-fig-note">传输 + 校验 · 90 ms</text>
+          <rect x="214" y="311" width="96" height="8" rx="4" class="mc-fig-surface"/>
+          <rect x="310" y="311" width="432" height="8" rx="4" class="mc-fig-orange"/>
+          <circle cx="742" cy="315" r="6" class="mc-fig-orange"/>
+          <text x="742" y="344" text-anchor="end" class="mc-fig-label">LEASE_EXPIRED</text>
+          <path d="M32 382 H808" class="mc-fig-line"/>
+          <text x="32" y="409" class="mc-fig-label">TTL 从客户端发起查询时开始计时。</text>
+          <text x="32" y="435" class="mc-fig-note">读后检查过期时，即使 buffer 已有字节，也不能按成功命中交给消费者。</text>
+        </svg>
+        <figcaption>两行使用同一时间比例；查询消耗的 20 ms 计入租约预算，传输与校验必须在截止时间前完成。</figcaption>
+      </figure>
+      <p>图中查询用了 20 ms，再用 70 ms 搬运和校验，总计 90 ms，可以在 100 ms 的预算内返回。若搬运和校验耗时 90 ms，总计 110 ms，Get 返回 LEASE_EXPIRED。这个失败不表示字节一定错误，而是读取已失去这份租约提供的有效性保证；C 必须拒绝把它当成功命中，由上层决定重查、重试或重算。数值为教学设定，实际 TTL 由配置决定。</p>
+      <p>反过来，一旦 C 在有效窗口内成功完成读取，KV 已复制进自己持有的 buffer。随后 B 的租约到期或对象被正常淘汰，不会追溯性地删除 C 的本地副本。之后何时覆写 C 的 buffer，由框架自己的 KV 生命周期决定；Store 的读租约并不需要覆盖整个 Decode。</p>
+      <p>租约的实现使用单调扩展 deadline 的更新方式，避免较早的到期时间覆盖较晚的保护。对象组还能关联多个 key 的生命周期；它会改变淘汰单元和租约归属，不能把本文的「一个 key、一份普通 lease」直接扩展成跨 key 事务。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/include/lease.h#L14">Lease 的 deadline 更新</a></p>
+
+      <h2 id="failure">7. 三类容易误读的成功与失败</h2>
+      <h3>已有 key 的 Put 成功，不表示覆盖成功</h3>
+      <p>同一个 key 再次 Put 时，本快照的 Client 收到 OBJECT_ALREADY_EXISTS 会直接返回成功；除特定 dangling local disk 修复分支外，不覆盖字节，也不比较新旧 value。Master 还可能因为同 key 的另一轮写入尚在 processing 期限内而返回这一状态。</p>
+      <p>所以这里的成功不能独立证明「本次的新内容已经写入」，也不能证明「另一轮在途写已经可读」。共享前缀缓存需要保证相同 key 对应相同语义的 KV，才能安全容忍重复写；需要更新值时，应分析独立的 Upsert 路径。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L1985">Client 对已有 key 的处理</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L5640">Master 判定对象已存在的条件</a></p>
+      <h3>有两份副本，不表示单次 Get 自动试遍两份</h3>
+      <p>若 C 选中的副本读取失败，本章的单 key Get 会返回错误，没有继续遍历其他副本的循环。其他接口可以有自己的选择策略，但不能由 <code>GetPreferredReplica</code> 的存在推断这条路径调用了它。复制为系统留下替代来源；重新查询、换副本和重试次数，还需要具体调用路径实现。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L5417">FindFirstCompleteReplica 与 GetPreferredReplica</a></p>
+      <h3>数据写完，但 PutEnd 没有明确成功</h3>
+      <p>A 在写完 B、尚未 PutEnd 时崩溃，会留下尚未发布的字节。若 PutEnd 已生效而响应丢失，A 则无法仅从 RPC 失败判断对象是否已发布。PutEnd 对满足条件的重复结束请求可以成功，但这不足以推导所有故障下的 exactly-once 语义。</p>
+      <p>PutRevoke 负责撤销匹配的在途副本：它检查 Client 身份、processing 资格与目标副本状态。它不能把任意已公开对象恢复成旧版本。读者隔离依赖未完成副本不进入可读集合，失败收尾则负责让保留的空间最终被回收。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L5747">PutEnd 的重复调用判断</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L6013">PutRevoke 的边界</a></p>
+      <p>回收还要考虑迟到的写请求。源码对过期 processing 对象有 discard 与延后 release 的区分，旧副本可以先退出正常对象元数据，再留在 discarded 列表等待释放时刻。这样能减少旧写入仍可能落地时，立即把同一地址分配给新对象的危险。它是协议时限与内存生命周期的一部分，不能简化为「一超时马上 free」。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L5657">过期写副本的延迟释放</a></p>
+
+      <h2 id="zero-copy">8. 「零拷贝」要沿着调用接口数</h2>
+      <p>Store 避免让 Master 中转数据，并不意味着每种上层 API 都没有 staging。传入普通 bytes 的便利接口与传入已注册 buffer 地址的接口，拥有不同的起点。<code>RealClient::put_from_internal</code> 直接从用户 buffer 构造 Slice，再调用 Client::Put；代码明确要求地址能够解析到 Store 管理的已注册内存。这条接口减少了一次将输入复制进中转池的需要，但不会消除真实的源到目标传输。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/real_client.cpp#L5026">put_from_internal</a></p>
+      <p>普通 <code>put_internal</code> 给出了相反的具体例子：它先向 client buffer allocator 申请空间，再用 <code>gather_maybe_device_to_host</code> 将输入复制或汇集到这个 buffer，最后把 buffer 分成 Slice 交给 Client::Put。即使后半程使用 RDMA，前半程的数据移动仍然存在。为框架挑接口时，真正需要比较的是从原始 KV 地址到最终 KV 地址总共经过几次搬运，以及每次搬运是否能和计算重叠。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/real_client.cpp#L2278">便利 Put 的 staging 路径</a></p>
+      <p>TransferSubmitter 还会选择本地 memcpy 或 TE 路径。该版本默认在 TCP-only 环境启用本地 memcpy 优化，存在非 TCP transport 时默认关闭，并允许配置覆盖。因此「本机对象总是 memcpy」「内存对象总是 RDMA」都太绝对。位置、transport 和配置共同决定执行路径。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/transfer_task.cpp#L1019">TransferSubmitter 初始化与策略</a></p>
+      <p>GPU buffer 也需要单独说明。传输层能注册某种设备内存，和上层选用的 Store API 真的把该设备地址直接提交出去，是两件事。如果框架先把 GPU KV 下沉到 host buffer，再使用 Store，那么端到端仍包含 D2H/H2D；如果硬件、驱动、注册路径与 API 支持设备直达，才可能省去相应 staging。判断时要从 connector 传给 <code>put_from/get_into</code> 的地址追起，而不是仅看机器上是否有 RDMA 网卡。</p>
+      <p>省去 staging 以后，调用者承担的 buffer 约束也更直接。发起写入的源区域不能在传输仍读它时被下一轮计算覆盖；接收区域不能在 Get 尚未成功时交给消费者使用；buffer 的注册不能早于对应传输结束而撤销。同步 Client 路径通过 <code>future-&gt;get()</code> 等待当前搬运结果，上层异步封装则必须把这段等待延伸为明确的任务生命周期。网络完成事件只证明通信栈的完成条件，设备侧计算是否已经准备好源数据，仍需要框架处理相应同步。<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L4656">TransferData 的提交与等待</a></p>
+
+      <h2 id="eviction-ha">9. 租约、pin、盘副本和 HA 保护不同的东西</h2>
+      <p>对象在 B 中驻留越久，后续命中的机会越多，占用的容量也越多。读租约先解决当前读者的安全窗口；soft pin 与 hard pin 再表达保留偏好。本快照的租户淘汰扫描跳过 hard pin、未过期 lease 和不可淘汰副本，首轮也避开 soft pin。只有配置允许且容量目标未达到时，才在后续轮次考虑 soft-pinned 对象。Soft pin 因此是策略保护，不是无限期的地址承诺。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp#L11923">租户淘汰扫描的保护条件</a></p>
+      <p>若希望在内存回收后仍保留 KV，就需要另一种存储副本。SSD 与 DFS 扩展容量，同时改变了寻址方式和读取过程：TransferSubmitter 区分 memory、NoF 与文件分支，DFS 读取还需要 key 上下文。后续 C 可能先经历文件 I/O 或缓冲区搬运，不能继续把原来的内存地址当成有效位置。副本描述符与完成条件必须随介质变化。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/transfer_task.cpp#L1053">按副本类型分发</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp#L5004">DFS 读取分支</a></p>
+      <p>B 的副本仍在，也不等于新请求能够找到它。Master 故障时还要恢复 key→副本的位置与提交状态。官方设计把选主、standby 追平、promotion context 恢复和验证分成阶段；当选 leader 本身不足以开始服务。仅启用周期 snapshot 时，最近快照之后的元数据变化可能丢失。</p>
+      <p>反过来，恢复地址簿也不能恢复已丢失的内存。B 若失去唯一的 KV 副本，Master 快照中仍记着地址没有用。数据副本保护可用字节，Master HA 保护发现和管理这些字节所需的状态，两者需要同时成立。 <a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/docs/source/design/store/mooncake-store.md#L45">Master HA 与快照的官方设计边界</a></p>
+
+      <h2 id="back-to-kv">10. Store 的成功，如何成为一次可用的 KV 命中</h2>
+      <p>回到 C。Get 成功后，本地 buffer 中已有通过这条 API 有效性检查的字节。如果接收 buffer 就是目标 KV block，框架不必再额外复制；如果接收的是 host staging，则还要搬到设备。两种路径都必须匹配 rank、层与张量布局，建立设备侧可见性，再让调度器把对应 token 视为可复用。</p>
+      <p>到这里，这份 KV 已走过 A 的源 buffer、B 的对象副本和 C 的接收 buffer。A 负责让源数据在搬运期间稳定，Master 与 B 协作管理对象的分配、发布和回收，C 在有效读取后接管自己的本地副本。下一章继续沿 <a href="mooncake-03-kv-journey.html">Connector 的完整搬运路径</a>，追踪这份本地 KV 如何真正放行 Decode。</p>
+
+      <section class="references-section" aria-label="参考与源码"><h2>参考与源码</h2><ol class="reference-list">
+        <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/client_service.cpp">Client：Query、Get、Put、挂载与副本选择</a><span>本文调用链以单 key 内存路径为主；批量、Upsert、盘副本的策略不可直接套用。</span></li>
+        <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/master_service.cpp">Master：对象分配、发布、租约、淘汰</a><span>关键入口为 GetReplicaList、PutStart、PutEnd、PutRevoke。</span></li>
+        <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/mooncake-store/src/transfer_task.cpp">TransferSubmitter：副本到传输请求的映射</a><span>解释 endpoint、地址偏移、Slice 与本地 memcpy/TE 分支。</span></li>
+        <li><a href="https://github.com/kvcache-ai/Mooncake/blob/b198a1915bce6006081281af798c4e8000400280/docs/source/design/store/mooncake-store.md">官方 Store 设计文档（同提交）</a><span>用于部署形态、HA 和持久化背景；具体完成和失败语义以文中所追踪的代码路径为准。</span></li>
+      </ol></section>
+    </section>
+    <nav class="mc-chapter-nav" aria-label="章节导航"><a href="mooncake-01-transfer-engine.html">← 01 · 传输引擎与 RDMA</a><a href="mooncake-03-kv-journey.html">03 · 一次 KV 完整搬运 →</a></nav>
+<section class="comments-section" id="comments" aria-label="Discussion"><div class="comments-header"><h2>Discussion</h2></div><div id="utterances-container" class="utterances-container"></div><noscript>请启用 JavaScript 后查看评论区。</noscript></section>
+  </article></div></main>
+  <footer class="site-footer"><span class="footer-credit"><span class="footer-prefix">© 2026 by</span><a href="../../index.html" class="footer-brand"><span>MOFANG</span></a></span></footer>
+  <script src="../../app.js?v=65"></script><script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script><script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+<script src="../../assets/mooncake/reader.js?v=2"></script>
+</body>
+</html>
