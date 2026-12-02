@@ -235,6 +235,77 @@
     }
   }
 
+  function initPostArchive() {
+    const archive = document.getElementById("article-archive");
+    const list = document.getElementById("post-list");
+    const months = document.getElementById("archive-months");
+    const jumpLink = document.getElementById("archive-link");
+    const panel = archive?.querySelector("details");
+    if (!panel || !list || !months || !jumpLink) return;
+
+    const groups = new Map();
+    const cards = [...list.querySelectorAll(".post-card[data-date]")]
+      .sort((a, b) => b.dataset.date.localeCompare(a.dataset.date));
+
+    for (const card of cards) {
+      const date = card.dataset.date;
+      const link = card.querySelector(".post-card-link[href]");
+      const title = card.querySelector(".post-title")?.textContent.trim() || card.dataset.title;
+      if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date) || !link || !title) continue;
+
+      const month = date.slice(0, 7);
+      if (!groups.has(month)) groups.set(month, []);
+      groups.get(month).push({ date, title, href: link.getAttribute("href") });
+    }
+    if (groups.size === 0) return;
+
+    for (const [month, posts] of groups) {
+      const group = document.createElement("details");
+      group.className = "archive-month";
+      group.open = months.childElementCount === 0;
+
+      const [year, monthNumber] = month.split("-");
+      const summary = document.createElement("summary");
+      summary.textContent = year + " 年 " + Number(monthNumber) + " 月";
+      const count = document.createElement("span");
+      count.className = "archive-month-count";
+      count.textContent = posts.length + " 篇";
+      summary.append(count);
+
+      const entries = document.createElement("ul");
+      entries.className = "archive-posts";
+      for (const post of posts) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = post.href;
+        const date = document.createElement("time");
+        date.dateTime = post.date;
+        date.textContent = post.date.slice(5);
+        const title = document.createElement("span");
+        title.textContent = post.title;
+        link.append(date, title);
+        item.append(link);
+        entries.append(item);
+      }
+      group.append(summary, entries);
+      months.append(group);
+    }
+
+    const desktop = window.matchMedia("(min-width: 1100px)");
+    const updatePanel = () => {
+      panel.open = desktop.matches || window.location.hash === jumpLink.hash;
+    };
+    jumpLink.addEventListener("click", () => { panel.open = true; });
+    window.addEventListener("hashchange", () => {
+      if (window.location.hash === jumpLink.hash) panel.open = true;
+    });
+    desktop.addEventListener("change", updatePanel);
+    updatePanel();
+    archive.hidden = false;
+    jumpLink.hidden = false;
+    archive.parentElement.classList.add("has-archive");
+  }
+
   function initYear() {
     const el = document.getElementById("year");
     if (el) el.textContent = new Date().getFullYear();
@@ -398,6 +469,7 @@
     initTheme();
     initStars();
     initFilters();
+    initPostArchive();
     initYear();
     initInterviewView();
     initCodeHighlighting();

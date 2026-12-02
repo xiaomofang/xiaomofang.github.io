@@ -695,6 +695,123 @@ body {
   margin-bottom: 0;
 }
 
+.home-posts.has-archive {
+  display: grid;
+  gap: 16px;
+}
+
+.home-posts #blog,
+.article-archive {
+  min-width: 0;
+}
+
+.article-archive {
+  scroll-margin-top: 78px;
+}
+
+.archive-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.archive-panel > summary,
+.archive-month > summary {
+  cursor: pointer;
+  color: var(--text);
+}
+
+.archive-panel > summary {
+  padding: 14px 16px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.archive-panel > summary::marker,
+.archive-month[open] > summary::marker {
+  color: var(--accent);
+}
+
+.archive-months {
+  padding: 0 14px 8px;
+}
+
+.archive-month {
+  border-top: 1px solid var(--border);
+}
+
+.archive-month > summary {
+  padding: 10px 2px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.archive-month-count {
+  float: right;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.archive-posts {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 8px;
+}
+
+.archive-posts a {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 4px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.archive-posts a:hover {
+  background: var(--surface-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.archive-posts time {
+  padding-top: 2px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 1100px) {
+  .home-posts.has-archive {
+    grid-template-columns: minmax(0, 1fr) 276px;
+    align-items: start;
+    gap: 28px;
+  }
+
+  .home-posts.has-archive #blog {
+    grid-area: 1 / 1;
+  }
+
+  .article-archive {
+    grid-area: 1 / 2;
+    position: sticky;
+    top: 84px;
+    scroll-margin-top: 84px;
+  }
+
+  .archive-months {
+    max-height: max(96px, calc(100dvh - 150px));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
 .post-list {
   display: flex;
   flex-direction: column;

@@ -19,7 +19,7 @@
     html[data-theme="night"], html[data-theme="night"] body { background: #0c0c0c; color: #ededed; color-scheme: dark; }
     html[data-theme="day"], html[data-theme="day"] body { background: #ffffff; color: #1a1a1a; color-scheme: light; }
   </style>
-  <link rel="stylesheet" href="styles.css?v=65" />
+  <link rel="stylesheet" href="styles.css?v=archive-1" />
   <title>MOFANG's Blog</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="description" content="LLM notes — understanding, one question at a time." />
@@ -41,6 +41,7 @@
         <nav class="site-nav header-nav" aria-label="Site navigation">
           <a href="classic-blog.html">经典 Blog</a>
           <a href="interview/index.html">八股</a>
+          <a href="#article-archive" id="archive-link" hidden>文章归档</a>
         </nav>
       </div>
       <div class="header-actions">
@@ -110,6 +111,13 @@
       </div>
     </div>
 
+    <div class="home-posts">
+      <aside class="article-archive" id="article-archive" aria-label="文章归档" hidden>
+        <details class="archive-panel">
+          <summary>文章归档</summary>
+          <nav class="archive-months" id="archive-months" aria-label="按发布月份浏览文章"></nav>
+        </details>
+      </aside>
     <section id="blog" class="section">
       <div class="post-list" id="post-list">
         <article class="post-card" data-category="basic inference training hardware-kernels" data-keywords="quantization hardware training" data-date="2026-12-01" data-title="从一个数看懂数据精度：FP16、BF16、FP8、NVFP4 与 NF4">
@@ -528,6 +536,7 @@
 
       <p class="empty-state hidden" id="empty-state">No matching notes.</p>
     </section>
+    </div>
 
     <section class="interview-promo" aria-labelledby="interview-promo-title">
       <div>
@@ -554,6 +563,6 @@
     </span>
   </footer>
 
-  <script src="app.js?v=49"></script>
+  <script src="app.js?v=archive-1"></script>
 </body>
 </html>
