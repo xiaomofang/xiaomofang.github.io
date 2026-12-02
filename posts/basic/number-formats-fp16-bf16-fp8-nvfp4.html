@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <script>(function(){try{var saved=localStorage.getItem('yichuan-theme');document.documentElement.setAttribute('data-theme',saved||(window.matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'));}catch(e){}})();</script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>从一个数看懂数据精度：FP16、BF16、FP8、NVFP4 与 NF4 · MOFANG</title>
-  <meta name="description" content="从13.25的二进制编码出发，手算符号、指数、尾数、舍入与范围，再拆开INT量化、FP4 E2M1、NVFP4两级缩放和NF4正态码本。含交互编码器、结构图、完整数值例子与使用场景。" />
+  <title>从一个数看懂数据精度：FP16、BF16、FP8、MXFP4 / MXFP8、NVFP4 与 NF4 · MOFANG</title>
+  <meta name="description" content="手算符号、指数、尾数、舍入与范围，拆开INT4、MXFP4 / MXFP8块尺度、NVFP4两级缩放和NF4正态码本。含交互编码器、7幅计算图、Ergo预量化与在线量化实例。" />
   <link rel="canonical" href="https://xiaomofang.github.io/posts/basic/number-formats-fp16-bf16-fp8-nvfp4.html" />
   <link rel="stylesheet" href="../../styles.css?v=71" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
@@ -15,19 +15,20 @@
   <main class="site-main"><article class="post-page precision-article">
     <header class="post-page-header">
       <p class="post-page-category">Basic Knowledge · 数值表示与量化</p>
-      <h1 class="post-page-title">从一个数看懂数据精度：<br />FP16、BF16、FP8、NVFP4 与 NF4</h1>
-      <p class="post-lead">同一个 <strong>13.25</strong>，为什么有的格式原样保存，有的变成 13，有的变成 14？答案藏在有限的二进制刻度里。沿着一个数的编码、舍入与还原，理解范围、精度和缩放，再分清容易混淆的 <strong>NVFP4</strong> 与 <strong>NF4</strong>：前者是 NVIDIA 的块缩放浮点方案，后者才与正态分布码本有关。格式依据 <a href="#ref-ptx">PTX / CUDA 文档</a>、<a href="#ref-nvfp4">NVFP4 说明</a>和 <a href="#ref-qlora">QLoRA 原论文</a>核对。</p>
+      <h1 class="post-page-title">从一个数看懂数据精度：<br />FP16、BF16、FP8、MXFP4 / MXFP8、NVFP4 与 NF4</h1>
+      <p class="post-lead">同一个 <strong>13.25</strong>，为什么有的格式原样保存，有的变成 13，有的变成 14？答案藏在有限的二进制刻度里。沿着一个数的编码、舍入与还原，理解范围、精度和缩放，再拆开 <strong>MXFP4 / MXFP8</strong> 的共享尺度、<strong>NVFP4</strong> 的两级尺度和 <strong>NF4</strong> 的正态码本。格式依据 <a href="#ref-ptx">PTX / CUDA 文档</a>、<a href="#ref-ocp11">OCP MX 规范</a>、<a href="#ref-nvfp4">NVFP4 说明</a>和 <a href="#ref-qlora">QLoRA 原论文</a>核对。</p>
       <div class="post-page-keywords" aria-label="关键词"><a class="post-keyword-chip" href="../../index.html?keyword=quantization">模型量化</a><a class="post-keyword-chip" href="../../index.html?keyword=hardware">硬件与 Kernel</a><a class="post-keyword-chip" href="../../index.html?keyword=training">训练</a></div>
       <p class="post-page-meta" data-date="2026-12-01" data-author="MOFANG">2026年12月1日 · MOFANG</p>
+      <p class="post-page-category">2026年12月2日增补 · MXFP4 / MXFP8 与 Ergo 实例</p>
     </header>
     <section class="post-page-content">
-      <nav class="precision-toc" aria-label="文章目录"><a href="#map">先把名称放对位置</a><a href="#binary">13.25 的二进制</a><a href="#fp16">完整编码与还原</a><a href="#rounding">舍入与刻度间距</a><a href="#ranges">范围从哪里来</a><a href="#integers">INT8 / INT4</a><a href="#fp4">FP4 的 16 个编码</a><a href="#nvfp4">NVFP4 两级缩放</a><a href="#nf4">NF4 与正态分布</a><a href="#compute">存储、乘法与累积</a><a href="#usage">常用场景与选择</a></nav>
+      <nav class="precision-toc" aria-label="文章目录"><a href="#map">先把名称放对位置</a><a href="#binary">13.25 的二进制</a><a href="#fp16">完整编码与还原</a><a href="#rounding">舍入与刻度间距</a><a href="#ranges">范围从哪里来</a><a href="#integers">INT8 / INT4</a><a href="#fp4">FP4 的 16 个编码</a><a href="#mxfp">MXFP4 / MXFP8 块尺度</a><a href="#ergo">Ergo 的三种权重版本</a><a href="#nvfp4">NVFP4 两级缩放</a><a href="#nf4">NF4 与正态分布</a><a href="#compute">存储、乘法与累积</a><a href="#usage">常用场景与选择</a></nav>
 
       <h2 id="map">一、这些名字不全在描述同一件事</h2>
       <p>先分清三个问题：<strong>一个数怎样编码？一组数怎样共享尺度？运算时用什么精度？</strong>它们有关联，却不能互相替代。「用了 4 bit」可能只是在说权重的存储，不能据此断言所有乘法、加法和参数更新都在 4 bit 中完成。</p>
       <div class="precision-table-wrap"><table class="precision-table"><caption>三种不同层次的名称</caption><thead><tr><th>层次</th><th>典型名字</th><th>真正描述的内容</th></tr></thead><tbody>
         <tr><td>单个数的编码</td><td>INT8、FP16、BF16、FP8 E4M3、FP4 E2M1</td><td>给定一串比特，怎样读出一个值。</td></tr>
-        <tr><td>量化表示与尺度组织</td><td>INT4 分组量化、MXFP4、NVFP4、NF4</td><td>低位宽编码如何配合 scale、零点或码本恢复近似值。</td></tr>
+        <tr><td>量化表示与尺度组织</td><td>INT4 分组量化、MXFP4 / MXFP8、NVFP4、NF4</td><td>低位宽编码如何配合 scale、零点或码本恢复近似值。</td></tr>
         <tr><td>计算模式</td><td>TF32、混合精度乘加</td><td>数据进入运算器后，乘法输入和累积过程用什么精度。</td></tr>
       </tbody></table></div>
       <p>FP 是 Floating Point，INT 是 Integer。后面的 8、16、32 通常是单个标量编码的位数：8 bit = 1 byte，16 bit = 2 byte。8 位只有 256 种编码，16 位只有 65,536 种编码；其中还可能留一些给零、无穷和 NaN。<strong>范围再大，也不代表范围内的所有实数都能保存。</strong></p>
@@ -172,7 +173,76 @@ E5M2：这一段相邻刻度是 12 与 14
       <p>例如位串 <code>0101</code> 拆成 <code>0 | 10 | 1</code>，数值是 (1+1/2)×2¹=3。裸 E2M1 显然无法保存 13.25；选择有限值饱和时只能到 6。实际应用会用外部尺度移动这些刻度，NVFP4 正是在此基础上组织尺度。</p>
       <p>「FP4」这个名称本身并不唯一：例如 bitsandbytes 的 <code>quant_type="fp4"</code> 使用另一套编码，不能直接当成这里的 NVIDIA / OCP E2M1。比较精度前，应先确认具体格式。</p>
 
-      <h2 id="nvfp4">八、NVFP4：四位元素，加上两级共享尺度</h2>
+      <h2 id="mxfp">八、MXFP4 与 MXFP8：每 32 个数，共用一把尺度</h2>
+      <p>MX 读作 Microscaling，指<strong>按小块共享缩放系数</strong>。可以想成 32 个人各自记录一个简短数字，另用一张公共纸条写「本组所有数字都乘以多少」。元素编码负责选刻度，公共 scale 负责把整把尺子放大或缩小；它们一起才构成完整表示。</p>
+      <p>OCP 标准 MXFP4 使用 32 个 FP4 E2M1 元素，共享一个 8 位尺度；MXFP8 则使用 32 个 FP8 元素，共享同样的尺度格式。MXFP8 的元素允许 E4M3 或 E5M2，下文手算选用 E4M3；不能只凭「MXFP8」这个名字断定具体变体。尺度常叫 <strong>E8M0</strong>，OCP 2026 年发布的 v1.1 将其名称改为 <strong>UE8M0</strong>，强调它没有符号位。<a href="#ref-ocp">[9]</a><a href="#ref-ocp11">[15]</a></p>
+      <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 424" role="img" aria-label="MXFP4和MXFP8每32个元素共享8位尺度，以及各自17字节和33字节的块开销"><title>MXFP4 与 MXFP8 的元素和共享尺度</title>
+        <text x="24" y="34" class="nf-title">32 个元素的编码 ＋ 1 个公共 scale</text>
+        <text x="24" y="82" class="nf-label">MXFP4 · 每个元素 1 位符号 / 2 位指数 / 1 位尾数</text>
+        <rect x="24" y="100" width="548" height="58" rx="4" class="nf-orange" /><text x="298" y="136" class="nf-digits" text-anchor="middle">q₀  q₁  q₂  ···  q₃₁  = 128 bit</text>
+        <text x="598" y="136" class="nf-label" text-anchor="middle">＋</text><rect x="624" y="100" width="192" height="58" rx="4" class="nf-blue" /><text x="720" y="136" class="nf-label" text-anchor="middle">scale · 8 bit</text>
+        <text x="24" y="190" class="nf-muted">共 136 bit = 17 byte → 平均 4.25 bit / 元素</text>
+        <text x="24" y="240" class="nf-label">MXFP8 · 此处 E4M3：1 位符号 / 4 位指数 / 3 位尾数</text>
+        <rect x="24" y="258" width="548" height="58" rx="4" class="nf-purple" /><text x="298" y="294" class="nf-digits" text-anchor="middle">q₀  q₁  q₂  ···  q₃₁  = 256 bit</text>
+        <text x="598" y="294" class="nf-label" text-anchor="middle">＋</text><rect x="624" y="258" width="192" height="58" rx="4" class="nf-blue" /><text x="720" y="294" class="nf-label" text-anchor="middle">scale · 8 bit</text>
+        <text x="24" y="348" class="nf-muted">共 264 bit = 33 byte → 平均 8.25 bit / 元素</text>
+        <text x="24" y="398" class="nf-label">还原每个数：x̂ᵢ = qᵢ × scale；图示为逻辑组成，不规定物理排列。</text>
+      </svg><figcaption>共享尺度另占 8 位，不会挤进每个元素的 4 位或 8 位中。每个元素仍有自己的指数；本块另外再共享一份尺度。</figcaption></figure>
+
+      <h3>E8M0 没有尾数，它到底保存什么？</h3>
+      <p>把尺度的 8 位编码读成整数 E，有限编码 E=0…254 对应 s=2<sup>E−127</sup>。因此它只能取 …、1/4、1/2、1、2、4、…，不能精确取 0.75 或 1.5。编码范围对应 2<sup>−127</sup> 到 2<sup>127</sup>；255 留给 NaN，不表示无穷。注意：<strong>编码全零表示 2<sup>−127</sup>，不是数值零</strong>。<a href="#ref-ocp11">[15]</a></p>
+      <pre><code>尺度 s       实际指数     存储整数 E       8 位编码
+1/64         −6          −6+127 = 121     01111001
+1/2          −1          −1+127 = 126     01111110
+1             0           0+127 = 127     01111111
+2             1           1+127 = 128     10000000</code></pre>
+      <p>量化与还原仍然只有两步：先除以尺度，选一个可表示的元素值；读出来时再乘回尺度。这里 Q 表示最近舍入，中点取偶；s 始终指<strong>反量化时乘上的尺度</strong>。</p>
+      <div class="math-block">\[q_i=Q\!\left(\frac{x_i}{s}\right),\qquad \hat{x}_i=q_i s.\]</div>
+      <p>所以 MXFP4 并没有被限制为只能表示 −6～6。固定 s 时，它的最大幅值为 6s，最小正数为 0.5s，例如 s=8 时可到 ±48，最小正数为 4。MXFP8 E4M3 固定 s 时，最大幅值为 448s，最小正数为 2<sup>−9</sup>s，最小正正规数为 2<sup>−6</sup>s；若使用 E5M2，则对应 57344s、2<sup>−16</sup>s、2<sup>−14</sup>s。它们都是<strong>离散刻度</strong>，并非范围内任意实数。</p>
+
+      <h3>手算：同一组数分别变成 MXFP4 和 MXFP8</h3>
+      <p>取一个完整的 32 元素块：前四个数为 <code>[4.5, 2.2, 1.1, −0.3]</code>，后 28 个全为零，故最大绝对值 a=4.5。为明确计算规则，本例选择能覆盖 a 的最小 2 次幂尺度，避免块最大值超出元素的有限范围：</p>
+      <div class="math-block">\[s=2^{\left\lceil\log_2(a/q_{\max})\right\rceil}.\]</div>
+      <p>这里 q<sub>max</sub> 是元素格式的最大有限值；向上取整的是指数。该规则与当前 Transformer Engine 的 MXFP8 尺度选择一致，但<strong>不是所有 MX 实现唯一允许的量化算法</strong>。OCP 不同版本及具体软件可以采用不同尺度选择、舍入或饱和策略；以下是可手算的教学例子，并非对 Ergo 量化器的复刻。全零块可选 s=1、元素全零，不能把 a=0 直接代进对数。<a href="#ref-te-mx">[16]</a></p>
+      <p><strong>第一遍：MXFP4。</strong>E2M1 的 q<sub>max</sub>=6，因此 s=2<sup>⌈log₂(4.5/6)⌉</sup>=2⁰=1，尺度编码为 <code>01111111</code>。四个数除以 1 后，在 E2M1 刻度上舍入：</p>
+      <pre><code>输入 x      除以 s=1       E2M1值 q      4 位编码      还原 q×s
+4.5         4.5            4             0110          4
+2.2         2.2            2             0100          2
+1.1         1.1            1             0010          1
+−0.3        −0.3           −0.5          1001          −0.5</code></pre>
+      <p><strong>第二遍：MXFP8 E4M3。</strong>q<sub>max</sub>=448，4.5/448≈0.0100446；相邻的尺度 1/128≈0.0078125 太小，而 1/64=0.015625 足够，所以 s=1/64。尺度实际指数为 −6，存成 E=121，即 <code>01111001</code>。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>同一个 32 元素块的前四项；后 28 个零保持为零</caption><thead><tr><th>输入 x</th><th>x / s = x×64</th><th>E4M3 值 q</th><th>元素字节</th><th>还原 q / 64</th><th>误差 x̂−x</th></tr></thead><tbody>
+        <tr><td>4.5</td><td>288</td><td>288</td><td>0x79</td><td>4.5</td><td>0</td></tr>
+        <tr><td>2.2</td><td>140.8</td><td>144</td><td>0x71</td><td>2.25</td><td>+0.05</td></tr>
+        <tr><td>1.1</td><td>70.4</td><td>72</td><td>0x69</td><td>1.125</td><td>+0.025</td></tr>
+        <tr><td>−0.3</td><td>−19.2</td><td>−20</td><td>0xDA</td><td>−0.3125</td><td>−0.0125</td></tr>
+      </tbody></table></div>
+      <p>把 1.1 这一项彻底拆开：70.4 落在 E4M3 的 64 与 72 之间，离 72 更近；72=1.001₂×2⁶，符号为 0，指数存成 6+7=13=<code>1101</code>，尾数为 <code>001</code>。所以元素位串为 <code>0 | 1101 | 001</code>，也就是字节 <code>0x69</code>。读出元素值 72，乘公共尺度 1/64，得到 1.125。</p>
+      <p><strong>字节编码和解码数值不能混读：</strong><code>0x69</code> 按 E4M3 解码是 72，不是整数 105。同样的 <code>0x79</code>，出现在 E8M0 尺度区表示 1/64，出现在 E4M3 元素区却表示 288；必须先知道这个字节属于哪个字段。</p>
+      <p>此例 MXFP8 的误差更小，是它有更多元素刻度的结果。共享尺度并没有凭空增加 E4M3 的 3 位尾数；它把刻度移动到更合适的量级，尤其有助于减少不同块幅度差异带来的溢出、下溢。它也不会保证同一块内一个极大数旁边的所有极小数都保得住。</p>
+
+      <h3>“4 位”和“8 位”，算上尺度后是多少？</h3>
+      <p>MXFP4 一个完整块占 32×4+8=136 bit，即 17 byte，平均 <strong>4.25 bit/元素</strong>。MXFP8 占 32×8+8=264 bit，即 33 byte，平均 <strong>8.25 bit/元素</strong>。同样 32 个 BF16 元素占 64 byte，故这部分裸数据的压缩比约为 64/17≈3.76 和 64/33≈1.94。</p>
+      <p>这些数字已经计入块尺度，但没有计入对齐、额外元数据、未量化层或运行时工作区。标准 MX 表示也不要求 NVFP4 式的额外全局 FP32 尺度。模型文件缩小多少、加载时峰值显存多少、推理快多少，仍是三个不同问题。</p>
+
+      <h3 id="ergo">回到实际模型：Ergo 的三个版本是什么意思？</h3>
+      <p>以 Amazon 发布的 Ergo 为例，同一个模型提供了不同的权重保存方案。下表根据 2026-12-02 的官方模型卡、配置及部署文档核对；「预量化」表示发布者已把对应权重转换好，再上传供下载。</p>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>三个仓库的区别主要在路由专家权重；不是全模型统一 dtype</caption><thead><tr><th>仓库</th><th>下载时已有的表示</th><th>加载时发生什么</th></tr></thead><tbody>
+        <tr><td><a href="https://huggingface.co/Amazon-FMR/Ergo">Amazon-FMR/Ergo</a></td><td>路由专家权重预量化为 MXFP4</td><td>支持的推理框架读取低位宽载荷与尺度，配置标注 mxfp4。</td></tr>
+        <tr><td><a href="https://huggingface.co/Amazon-FMR/Ergo-mxfp8">Amazon-FMR/Ergo-mxfp8</a></td><td>路由专家权重预量化为 MXFP8</td><td>元素载荷为 E4M3，配置指定权重块 [1,32]，可直接走相应加载路径。</td></tr>
+        <tr><td><a href="https://huggingface.co/Amazon-FMR/Ergo-bf16">Amazon-FMR/Ergo-bf16</a></td><td>未做上述专家量化的 BF16 版本，部分张量仍为 FP32</td><td>可保留其权重精度，也可在支持的加载流程中在线转为 MXFP8。</td></tr>
+      </tbody></table></div>
+      <p><strong>路由专家</strong>是 MoE 模型中由路由器为每个 token 选择的一部分专家网络。官方部署文档明确说这两个量化检查点量化的是 routed experts；注意力、共享专家等并未一律压到同一位宽。vLLM 文档进一步列出其余主体权重保留 BF16，embedding 与 LM head 保留 FP32。<a href="#ref-ergo-vllm">[17]</a><a href="#ref-ergo-sglang">[18]</a></p>
+      <p>因此在量化版本的 <code>config.json</code> 中看到 <code>torch_dtype="bfloat16"</code>，并不与 MXFP4 / MXFP8 矛盾。它不能概括所有权重的实际存储；还要结合 <code>quantization_config</code> 与张量类型。Ergo-mxfp8 的文件类型同时包含 F32、BF16、F8_E4M3 与 U8，其中的字节容器也不能简单解读成「这是 INT8 模型」。<a href="#ref-ergo-config">[19]</a></p>
+      <pre><code>预量化检查点：发布者完成量化 → 下载低位宽权重与尺度 → 加载
+在线量化：    下载 BF16 检查点 → 加载时分块求尺度、量化专家权重 → 运行
+
+两条路径都要看：最终权重格式、实际内核、未量化层和运行时内存。</code></pre>
+      <p>「在线」在这里指<strong>加载期间进行转换</strong>，并不是每次提问都重新量化整套权重，也不会自动改写远端 BF16 仓库。vLLM 当前 Ergo recipe 给出的选项是 <code>--quantization online --quantization-config '{"moe":"mxfp8"}'</code>；SGLang 对应选项是 <code>--quantization mxfp8</code>。这些是加载选项片段，完整启动还需采用包含 Ergo 支持的版本、硬件和并行配置；此次核对的 vLLM 文档要求 nightly 或 Ergo 专用镜像，不能假定任意稳定版都支持。<a href="#ref-ergo-vllm">[17]</a><a href="#ref-ergo-sglang">[18]</a></p>
+      <p>在线转换需要额外加载工作，峰值内存取决于是否逐块、分片转换及框架实现。它也不保证与发布者的预量化版本逐位一致：尺度选择、舍入、校准或转换顺序可能不同。反过来，把 MXFP4 反量化存回 BF16，只会更精确地保存已经近似过的数，无法找回丢失的信息。</p>
+      <p>最后，<strong>专家权重是 MXFP8，不代表 KV Cache、残差流、乘法输入与累积都使用 MXFP8</strong>。例如 SGLang 将 FP8 KV Cache 作为单独选项，vLLM 的 Ergo 文档还专门说明 FP32 残差流。模型的精度应沿数据流逐项查看，不能用仓库名代替整张计算图。</p>
+
+      <h2 id="nvfp4">九、NVFP4：四位元素，加上两级共享尺度</h2>
       <p><strong>NVFP4 不是「按正态分布存数」。</strong>它在 E2M1 元素之外增加尺度，常见一维方案每 16 个元素共享一个 FP8 E4M3 块尺度，再配一个整个张量共享的 FP32 全局尺度。这样同一套 ±{0,0.5,1,1.5,2,3,4,6} 刻度可以在不同块中覆盖不同的数值幅度。<a href="#ref-nvfp4">[7]</a></p>
       <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 384" role="img" aria-label="NVFP4一维块的16个4位元素、FP8块尺度、FP32全局尺度和反量化"><title>NVFP4一维块的16个4位元素、FP8块尺度、FP32全局尺度和反量化</title><text x="24" y="32" class="nf-title" text-anchor="start">NVFP4 的尺度不是塞在每个元素的 4 位里</text><rect x="24" y="58" width="792" height="64" rx="4" class="nf-purple" /><text x="420" y="98" class="nf-label" text-anchor="middle">张量级 g = 0.5 · 一份 FP32（32 bit）</text><text x="24" y="166" class="nf-label" text-anchor="start">一个块：16 个 E2M1 元素</text><text x="620" y="166" class="nf-label" text-anchor="start">块尺度 sᵦ = 1.5</text><rect x="24" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="39" y="218" class="nf-label" text-anchor="middle">4</text><rect x="59" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="74" y="218" class="nf-label" text-anchor="middle">4</text><rect x="94" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="109" y="218" class="nf-label" text-anchor="middle">4</text><rect x="129" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="144" y="218" class="nf-label" text-anchor="middle">4</text><rect x="164" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="179" y="218" class="nf-label" text-anchor="middle">4</text><rect x="199" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="214" y="218" class="nf-label" text-anchor="middle">4</text><rect x="234" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="249" y="218" class="nf-label" text-anchor="middle">4</text><rect x="269" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="284" y="218" class="nf-label" text-anchor="middle">4</text><rect x="304" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="319" y="218" class="nf-label" text-anchor="middle">4</text><rect x="339" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="354" y="218" class="nf-label" text-anchor="middle">4</text><rect x="374" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="389" y="218" class="nf-label" text-anchor="middle">4</text><rect x="409" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="424" y="218" class="nf-label" text-anchor="middle">4</text><rect x="444" y="186" width="30" height="50" rx="4" class="nf-orange" /><text x="459" y="218" class="nf-label" text-anchor="middle">4</text><rect x="479" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="494" y="218" class="nf-label" text-anchor="middle">4</text><rect x="514" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="529" y="218" class="nf-label" text-anchor="middle">4</text><rect x="549" y="186" width="30" height="50" rx="4" class="nf-neutral" /><text x="564" y="218" class="nf-label" text-anchor="middle">4</text><rect x="620" y="186" width="196" height="50" rx="4" class="nf-blue" /><text x="718" y="218" class="nf-label" text-anchor="middle">E4M3 · 8 bit</text><text x="24" y="269" class="nf-muted" text-anchor="start">每格 4 bit；元素区共 64 bit</text><text x="620" y="269" class="nf-muted" text-anchor="start">本块另存 8 bit</text><line x1="718" y1="122" x2="718" y2="181" class="nf-route" /><line x1="460" y1="236" x2="460" y2="294" class="nf-route" /><rect x="24" y="303" width="792" height="60" rx="4" class="nf-purple" /><text x="420" y="341" class="nf-label" text-anchor="middle">例：q = 3  ×  sᵦ = 1.5  ×  g = 0.5  →  x̂ = 2.25</text></svg><figcaption>一个常见一维块需要 64+8=72 bit；全局 FP32 尺度由整个张量共享。图中每个小格标的是位数。</figcaption></figure>
       <p>本文统一把 scale 定义为<strong>反量化时乘上的数</strong>，记块尺度为 s<sub>b</sub>，全局尺度为 g：</p>
@@ -208,16 +278,17 @@ E2M1 值 q：
       <p>16 个元素各 4 位，共 64 位，再加一个 8 位块尺度，共 72 位，也就是 9 字节。若张量有 N 个元素，N 是 16 的倍数，且保存一份 FP32 全局尺度，理想裸存储量是：</p>
       <div class="math-block">\[\mathrm{bits}=4N+\frac{N}{16}\times8+32=4.5N+32.\]</div>
       <p>因此平均为 4.5+32/N bit/元素。只看大张量的这份编码，它相对 FP16 的压缩比接近 16/4.5≈3.56，而不是 4。实际内存还受对齐、布局、高精度副本、未量化层、优化器与工作区影响；这也不是运行速度的倍数。</p>
-      <h3>FP4、MXFP4、NVFP4 差在哪</h3>
-      <div class="precision-table-wrap"><table class="precision-table"><caption>按 OCP 标准 MXFP4 与常见 NVFP4 一维方案比较</caption><thead><tr><th>名称</th><th>元素编码</th><th>共享尺度</th><th>理想裸开销</th></tr></thead><tbody>
+      <h3>FP4、MXFP4、MXFP8、NVFP4 差在哪</h3>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>OCP 标准 MX 格式与常见 NVFP4 一维方案比较</caption><thead><tr><th>名称</th><th>元素编码</th><th>共享尺度</th><th>理想裸开销</th></tr></thead><tbody>
         <tr><td>FP4 E2M1</td><td>4 位 S/E/M</td><td>名称本身不规定</td><td>仅元素 4 bit</td></tr>
         <tr><td>MXFP4</td><td>E2M1</td><td>每 32 元素一个 E8M0 尺度，有限尺度为 2 的整数次幂</td><td>4+8/32=4.25 bit/元素</td></tr>
+        <tr><td>MXFP8</td><td>E4M3 或 E5M2</td><td>每 32 元素一个 E8M0 尺度</td><td>8+8/32=8.25 bit/元素</td></tr>
         <tr><td>NVFP4</td><td>E2M1</td><td>每 16 元素一个 E4M3 尺度，另有全局 FP32 尺度</td><td>4.5+32/N bit/元素</td></tr>
       </tbody></table></div>
       <p>E4M3 尺度能表示 1.5 等非 2 次幂，较小的块也能更贴近局部幅度；代价是更多尺度存储。灵活并不等于所有数据上都必然更准。表中描述标准方案，具体硬件指令的可选块长和软件扩展应查对应版本规范。<a href="#ref-ocp">[9]</a></p>
       <p>NVFP4 已用于推理，也有低精度预训练方案。训练配方可能加入 Random Hadamard Transform（RHT）来缓和离群值、二维权重尺度以及随机舍入；这些属于<strong>算法与配方</strong>，不是 E2M1 位格式的定义。当前 Transformer Engine 还支持权重按 16×16 二维块共享尺度，不能把一维的 4.5 bit 公式直接套给所有训练张量。<a href="#ref-nvtraining">[10]</a></p>
 
-      <h2 id="nf4">九、与正态分布有关的是 NF4，不是 NVFP4</h2>
+      <h2 id="nf4">十、与正态分布有关的是 NF4，不是 NVFP4</h2>
       <p>NF4 是 NormalFloat 4，来自 QLoRA。其思路是：如果权重大体集中在零附近、形状近似正态分布，就把有限的代表值更多地安排在常出现的区域。它借用了正态分布分位数的设计思想；<strong>并不是强制把权重变成正态分布，也不是把每个值存成一个概率。</strong><a href="#ref-qlora">[11]</a></p>
       <p>NF4 中的 Normal 指正态分布，与前文浮点「正规数」（normal number）不是一个概念。NF4 的 4 位是 <strong>0～15 的码本索引</strong>，不拆成符号、指数和尾数。常用 bitsandbytes 实现的码本如下，显示值四舍五入到 6 位小数；实际转换使用更完整的常量：<a href="#ref-bnb">[12]</a></p>
       <pre><code>索引 0～7：
@@ -260,7 +331,7 @@ E2M1 值 q：
         <tr><td>NVFP4</td><td>E2M1 浮点值 q</td><td>解 S/E/M，再乘块尺度与全局尺度</td><td>受支持的块缩放 Tensor Core 推理与训练</td></tr>
       </tbody></table></div>
 
-      <h2 id="compute">十、保存得低精度，不等于每一步都低精度计算</h2>
+      <h2 id="compute">十一、保存得低精度，不等于每一步都低精度计算</h2>
       <p>两种误差要分开：一次格式转换丢掉的输入信息，以及运算中间结果反复舍入带来的误差。高精度累积能减少后者，却不能把前者找回来。现代 Tensor Core 常以低精度输入做乘法，再用更高精度累积；具体累积、分块归约与中间截断仍由指令、内核和设置决定。<a href="#ref-te">[2]</a></p>
       <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 362" role="img" aria-label="FP16逐次舍入与FP32累积后转换的差异"><title>FP16逐次舍入与FP32累积后转换的差异</title><text x="24" y="32" class="nf-title" text-anchor="start">同样的输入，不同的中间舍入位置</text><text x="24" y="74" class="nf-label" text-anchor="start">每次存回 FP16</text><rect x="24" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="140" y="138" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="262" y1="130" x2="296" y2="130" class="nf-route" /><rect x="304" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="420" y="138" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="542" y1="130" x2="576" y2="130" class="nf-route" /><rect x="584" y="102" width="232" height="56" rx="4" class="nf-orange" /><text x="700" y="138" class="nf-digits" text-anchor="middle">2048</text><text x="24" y="190" class="nf-muted" text-anchor="start">2049 是中点，RNE 舍回 2048。</text><text x="24" y="226" class="nf-label" text-anchor="start">FP32 累积，最后转 FP16</text><rect x="24" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="140" y="290" class="nf-digits" text-anchor="middle">2048 + 1</text><line x1="262" y1="282" x2="296" y2="282" class="nf-route" /><rect x="304" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="420" y="290" class="nf-digits" text-anchor="middle">2049 + 1</text><line x1="542" y1="282" x2="576" y2="282" class="nf-route" /><rect x="584" y="254" width="232" height="56" rx="4" class="nf-blue" /><text x="700" y="290" class="nf-digits" text-anchor="middle">2050</text><text x="24" y="342" class="nf-muted" text-anchor="start">2050 可精确存入 FP16；只在最后转换。</text></svg><figcaption>这是演示舍入位置的串行加法例子；实际矩阵内核的归约次序与累积行为由具体实现决定。</figcaption></figure>
       <p>做一个刻意简化、逐步舍入的 FP16 累加实验。2048 所在的正规区间步长为 2，因此：</p>
@@ -279,8 +350,8 @@ E2M1 值 q：
       <p>例如一个 FP32 输入 1.0001，在相应的 TF32 最近舍入输入近似中会变为 1，因为这一带的步长约为 0.0009765625；这次输入近似之后，再高精度累积也不会重新获得原来那 0.0001。TF32 的是否启用、具体路径和库设置需要单独确认，不能只看张量仍显示 <code>float32</code>。</p>
       <p>FP8、NVFP4 的矩阵乘法同样要把尺度合并进数值恢复。两个块的点积若分别使用反量化尺度 s<sub>A</sub>、s<sub>B</sub>，则近似为 \(s_A s_B\sum_i q_{A,i}q_{B,i}\)。实际内核可融合尺度处理，而不必先在显存中物化整份高精度张量。这才把「怎样存」连接到了「怎样算」。</p>
 
-      <h2 id="usage">十一、常见用在哪里，应该看哪些条件</h2>
-      <div class="precision-table-wrap"><table class="precision-table"><caption>常见用途是实践倾向，不是硬性限制；软件与硬件支持核对日期：2026-12-01</caption><thead><tr><th>类型 / 方案</th><th>常见用途</th><th>选择时真正要检查的事</th></tr></thead><tbody>
+      <h2 id="usage">十二、常见用在哪里，应该看哪些条件</h2>
+      <div class="precision-table-wrap"><table class="precision-table"><caption>常见用途是实践倾向，不是硬性限制；核对日期与版本边界见文末</caption><thead><tr><th>类型 / 方案</th><th>常见用途</th><th>选择时真正要检查的事</th></tr></thead><tbody>
         <tr><td>FP64</td><td>科学计算、数值验证、误差敏感算法</td><td>更大的有效精度与动态范围；吞吐取决于具体硬件。</td></tr>
         <tr><td>FP32</td><td>通用计算、参考结果、高精度累积、部分优化器状态</td><td>它也会舍入，不能等同数学上的精确实数。</td></tr>
         <tr><td>FP16</td><td>混合精度训练与推理</td><td>比 BF16 更细，但范围小；训练常配 loss scaling 缓解梯度下溢。</td></tr>
@@ -289,7 +360,7 @@ E2M1 值 q：
         <tr><td>INT8</td><td>量化推理、部分激活与权重路径</td><td>scale / 零点、校准质量、低精度内核与累积类型。</td></tr>
         <tr><td>INT4</td><td>常见的权重量化、W4A16 等带宽受限推理路径</td><td>分组尺度、解包成本、是否原生计算，不能只看模型文件变小。</td></tr>
         <tr><td>FP8</td><td>受支持硬件上的训练与推理，也可用于部分 KV Cache</td><td>明确 E4M3 / E5M2 变体、缩放粒度及溢出策略。</td></tr>
-        <tr><td>MXFP4 / NVFP4</td><td>支持块缩放低精度矩阵运算的硬件与软件栈</td><td>元素位宽之外，还要看块长、scale 格式、校准与训练配方。</td></tr>
+        <tr><td>MXFP4 / MXFP8 / NVFP4</td><td>支持块缩放低精度运算的推理与训练路径，例如 MX 量化专家权重、MXFP8 训练配方</td><td>元素位宽之外，还要看块长、scale 格式、量化范围、内核与训练配方。</td></tr>
         <tr><td>NF4</td><td>bitsandbytes / QLoRA 的基础权重压缩与适配器微调</td><td>查表码本、块尺度与实际 compute dtype 分开检查。</td></tr>
       </tbody></table></div>
       <p>NVFP4 不应只被描述为推理格式。按此次核对的 Transformer Engine 2.21 支持矩阵，10.x Blackwell 支持完整 NVFP4 配方；12.x 为部分支持，前向可用，训练需要关闭 RHT 与 stochastic rounding。这是<strong>该软件版本的配方支持</strong>，不能扩展成所有库和所有算子的硬件定律。<a href="#ref-support">[14]</a></p>
@@ -298,7 +369,7 @@ E2M1 值 q：
       <p>再遇到一种新「精度」时，可以拿一个具体数走一遍：它的比特怎样分区，是否要查表，scale 放在哪里，反量化后得到什么，乘法与累积又用什么。这几步算清楚，一个名字背后的实际含义就清楚了。</p>
 
       <section class="references-section" aria-label="参考资料"><h2>参考资料与版本边界</h2>
-        <p>基础范围由本文所列编码公式推导；转换例子经独立解码与程序核算。NVFP4 / NF4 的实现约定和使用场景参考以下一手资料。硬件与软件支持会随版本变化，本文核对于 2026-12-01。</p>
+        <p>基础范围由本文所列编码公式推导；转换例子经独立解码与程序核算。基础内容核对于 2026-12-01；MXFP4 / MXFP8、OCP v1.1 与 Ergo 部分于 2026-12-02 增补核对。硬件、模型与软件支持会随版本变化。</p>
         <ol class="reference-list">
           <li id="ref-floating"><a href="https://docs.nvidia.com/cuda/floating-point/index.html">NVIDIA：Floating Point and IEEE 754</a><span>符号、带偏置指数、隐含前导位、舍入、FMA 与累积。</span></li>
           <li id="ref-te"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/introduction/introduction.html">Transformer Engine：低精度训练导论</a><span>FP16 / BF16 / FP32 的字段与混合精度运算分工。</span></li>
@@ -314,6 +385,11 @@ E2M1 值 q：
           <li id="ref-bnb"><a href="https://github.com/bitsandbytes-foundation/bitsandbytes/blob/main/bitsandbytes/functional.py">bitsandbytes：NF4 码本实现</a><span>16 个代表值与查表索引；显示精度与实际常量不同。</span></li>
           <li id="ref-tf32"><a href="https://developer.nvidia.com/blog/accelerating-ai-training-with-tf32-tensor-cores/">NVIDIA：TF32 Tensor Cores</a><span>TF32 输入精度、FP32 接口与累积。</span></li>
           <li id="ref-support"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/support_matrix.html">Transformer Engine：数据类型与硬件支持矩阵</a><span>此次核对的版本为 2.21，支持范围应随环境重新确认。</span></li>
+          <li id="ref-ocp11"><a href="https://www.opencompute.org/documents/ocp-microxcaling-mx-specification-v1-1-0/">OCP MicroXcaling（MX）v1.1</a><span>2026-10-09 版本；MXFP4 / MXFP8、UE8M0 定义及转换规则更新。</span></li>
+          <li id="ref-te-mx"><a href="https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/mxfp8/mxfp8.html">Transformer Engine：MXFP8</a><span>32 元素块、E4M3、E8M0 尺度选择及训练配方。</span></li>
+          <li id="ref-ergo-vllm"><a href="https://recipes.vllm.ai/Amazon-FMR/Ergo">vLLM：Amazon-FMR Ergo recipe</a><span>专家权重量化、BF16 在线转 MXFP8、高精度例外及版本要求。</span></li>
+          <li id="ref-ergo-sglang"><a href="https://docs.sglang.io/cookbook/autoregressive/Amazon/Ergo">SGLang：Amazon Ergo</a><span>三种检查点、在线与离线量化、独立 KV Cache 配置。</span></li>
+          <li id="ref-ergo-config"><a href="https://huggingface.co/Amazon-FMR/Ergo-mxfp8/blob/badd2eca7a6b08fac13d11766c3b207084f7737c/config.json">Ergo-mxfp8：核对版本的 config.json</a><span>quant_method=mxfp8、weight_block_size=[1,32]、dynamic 激活方案；张量类型另见上文官方模型页。</span></li>
         </ol>
       </section>
     </section>
