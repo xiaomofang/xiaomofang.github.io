@@ -19,10 +19,10 @@
       <p class="post-lead">同一个 <strong>13.25</strong>，为什么有的格式原样保存，有的变成 13，有的变成 14？答案藏在有限的二进制刻度里。沿着一个数的编码、舍入与还原，理解范围、精度和缩放，再拆开 <strong>MXFP4 / MXFP8</strong> 的共享尺度、<strong>NVFP4</strong> 的两级尺度和 <strong>NF4</strong> 的正态码本。格式依据 <a href="#ref-ptx">PTX / CUDA 文档</a>、<a href="#ref-ocp11">OCP MX 规范</a>、<a href="#ref-nvfp4">NVFP4 说明</a>和 <a href="#ref-qlora">QLoRA 原论文</a>核对。</p>
       <div class="post-page-keywords" aria-label="关键词"><a class="post-keyword-chip" href="../../index.html?keyword=quantization">模型量化</a><a class="post-keyword-chip" href="../../index.html?keyword=hardware">硬件与 Kernel</a><a class="post-keyword-chip" href="../../index.html?keyword=training">训练</a></div>
       <p class="post-page-meta" data-date="2026-12-01" data-author="MOFANG">2026年12月1日 · MOFANG</p>
-      <p class="post-page-category">2026年12月2日增补 · MXFP4 / MXFP8 与 Ergo 实例</p>
+      <p class="post-page-category">2026年12月2日增补 MXFP4 / MXFP8 与 Ergo · 12月3日增补指数偏置与整数补码</p>
     </header>
     <section class="post-page-content">
-      <nav class="precision-toc" aria-label="文章目录"><a href="#map">先把名称放对位置</a><a href="#binary">13.25 的二进制</a><a href="#fp16">完整编码与还原</a><a href="#rounding">舍入与刻度间距</a><a href="#ranges">范围从哪里来</a><a href="#integers">INT8 / INT4</a><a href="#fp4">FP4 的 16 个编码</a><a href="#mxfp">MXFP4 / MXFP8 块尺度</a><a href="#ergo">Ergo 的三种权重版本</a><a href="#nvfp4">NVFP4 两级缩放</a><a href="#nf4">NF4 与正态分布</a><a href="#compute">存储、乘法与累积</a><a href="#usage">常用场景与选择</a></nav>
+      <nav class="precision-toc" aria-label="文章目录"><a href="#map">先把名称放对位置</a><a href="#binary">13.25 的二进制</a><a href="#fp16">完整编码与还原</a><a href="#exponent-bias">指数偏置与运算</a><a href="#rounding">舍入与刻度间距</a><a href="#ranges">范围从哪里来</a><a href="#integers">INT8 / UINT8 / INT4</a><a href="#fp4">FP4 的 16 个编码</a><a href="#mxfp">MXFP4 / MXFP8 块尺度</a><a href="#ergo">Ergo 的三种权重版本</a><a href="#nvfp4">NVFP4 两级缩放</a><a href="#nf4">NF4 与正态分布</a><a href="#compute">存储、乘法与累积</a><a href="#usage">常用场景与选择</a></nav>
 
       <h2 id="map">一、这些名字不全在描述同一件事</h2>
       <p>先分清三个问题：<strong>一个数怎样编码？一组数怎样共享尺度？运算时用什么精度？</strong>它们有关联，却不能互相替代。「用了 4 bit」可能只是在说权重的存储，不能据此断言所有乘法、加法和参数更新都在 4 bit 中完成。</p>
@@ -49,8 +49,16 @@
       <h2 id="fp16">三、填入三个区域，再反向读回来</h2>
       <p>以 FP16 为例，它的 16 位被分成符号 S、指数 E、小数域 M。S=0 表示正数，S=1 表示负数；指数域存的是带偏置的非负整数；尾数负责细节。<a href="#ref-floating">[1]</a></p>
       <figure class="diagram-figure precision-figure"><svg viewBox="0 0 840 352" role="img" aria-label="FP16 与 BF16 的16位分配以及13.25的编码"><title>FP16 与 BF16 的16位分配以及13.25的编码</title><text x="24" y="34" class="nf-title" text-anchor="start">同样 16 位，范围与细节怎样分配</text><text x="24" y="121" class="nf-title" text-anchor="start">FP16</text><rect x="150" y="90" width="36" height="52" rx="4" class="nf-neutral" /><text x="168.0" y="123" class="nf-digits" text-anchor="middle">0</text><text x="168.0" y="172" class="nf-label" text-anchor="middle">符号 1 位</text><rect x="190" y="90" width="196" height="52" rx="4" class="nf-blue" /><text x="288.0" y="123" class="nf-digits" text-anchor="middle">10010</text><text x="288.0" y="172" class="nf-label" text-anchor="middle">指数 5 位</text><rect x="390" y="90" width="396" height="52" rx="4" class="nf-orange" /><text x="588.0" y="123" class="nf-digits" text-anchor="middle">1010100000</text><text x="588.0" y="172" class="nf-label" text-anchor="middle">尾数 10 位</text><text x="24" y="241" class="nf-title" text-anchor="start">BF16</text><rect x="150" y="210" width="36" height="52" rx="4" class="nf-neutral" /><text x="168.0" y="243" class="nf-digits" text-anchor="middle">0</text><text x="168.0" y="292" class="nf-label" text-anchor="middle">符号 1 位</text><rect x="190" y="210" width="316" height="52" rx="4" class="nf-blue" /><text x="348.0" y="243" class="nf-digits" text-anchor="middle">10000010</text><text x="348.0" y="292" class="nf-label" text-anchor="middle">指数 8 位</text><rect x="510" y="210" width="276" height="52" rx="4" class="nf-orange" /><text x="648.0" y="243" class="nf-digits" text-anchor="middle">1010100</text><text x="648.0" y="292" class="nf-label" text-anchor="middle">尾数 7 位</text><text x="24" y="330" class="nf-muted" text-anchor="start">输入都是 13.25；蓝色指数决定量级，橙色尾数保存细节。</text></svg><figcaption>两种格式都能精确保存 13.25；BF16 把更多位置分给指数，因此可用的尾数更短。</figcaption></figure>
-      <h3>指数为什么要加一个 bias？</h3>
-      <p>实际指数既可能是 3，也可能是 −3。指数域按无符号整数读，不能直接写负号，于是把指数刻度整体平移。FP16 的偏置 bias=15，因此存储指数是 3+15=18，即二进制 <code>10010</code>。若实际指数是 −3，则存成 12，即 <code>01100</code>。符号位控制的是整个数的正负，不能拿它表示指数的正负。</p>
+      <h3 id="exponent-bias">指数为什么要加一个 bias？</h3>
+      <p>实际指数可能为负，例如 0.125=2⁻³。FP16 的指数域有 5 位，这些位按无符号整数读取时只能得到 0～31。给每个实际指数加上同一个常数，就能把整段指数平移到非负编码区间，而且<strong>原来的大小顺序完全保留</strong>。这个常数就是偏置（bias）。</p>
+      <p>FP16 使用偏置 15，把实际指数 0 放在可用编码的中间附近。对正规数，存入时算 \(E=e+15\)，读出时算 \(e=E-15\)。这个 15 是格式预先规定的常数，指数域的 5 位只保存 E。</p>
+      <pre><code>实际指数 e       −3         0        +3
+存储整数 E       12        15        18
+指数域位串      01100     01111     10010</code></pre>
+      <p>也可以设想用 5 位补码来存指数。那样 −3 的位串是 <code>11101</code>，正 3 的是 <code>00011</code>，按无符号整数读就是 29 和 3，需要按有符号规则才能比较。使用偏置编码后，直接比较 12 和 18 就能判断哪个实际指数更大。这个编码选择在<a href="#bias-arithmetic">浮点加法对齐</a>时很方便。</p>
+      <p><strong>为什么正规指数是 −14～+15？</strong>把 5 位的原始编码 0～31 都减去 15，算术上会得到 −15～+16。FP16 将编码 <code>00000</code> 用于零和次正规数，将 <code>11111</code> 用于无穷和 NaN。只有 1～30 按正规数公式减偏置，得到 \(1-15=-14\) 到 \(30-15=+15\)，即 14 个负指数、一个零、15 个正指数。</p>
+      <p>正指数多一个来自这套编码范围和偏置的搭配。比如后文的 E2M1 将正规编码 1～3 减去偏置 1，实际指数是 0、1、2。FP16 的指数编码为 0 时，如果尾数非零，则按次正规规则沿用 −14，同时把有效数字的前导位改成 0。这样能表示比最小正规数更小的幅值。</p>
+      <p>指数的正负由存储值与 15 的大小关系决定，<strong>整个数的正负仍由独立的符号位 S 决定</strong>。例如 +0.125 的符号位为 0，实际指数为 −3，而 −8 的符号位为 1，实际指数为 +3。对 13.25，实际指数为 +3，因此指数域填入 <code>10010</code>。</p>
       <p>把 <code>1.10101</code> 开头的 1 省略，剩下 <code>10101</code>，再向右补零到 10 位。三个区域合起来就是：</p>
       <pre><code>十进制输入：13.25
 标准形式：  1.10101₂ × 2³
@@ -67,6 +75,14 @@ FP16 位串： 0 | 10010 | 1010100000
       <p>对于正规数，这个过程可以写成统一公式。这里 m 是尾数域的位数，M 是把该域当作无符号整数读出的值，E 则是指数域的整数值：</p>
       <div class="math-block">\[x=(-1)^S\left(1+\frac{M}{2^m}\right)2^{E-b},\qquad b=\mathrm{bias}.\]</div>
       <p>这次 M=<code>1010100000₂</code>=672，所以 1+672/1024=1.65625。要保存 −13.25，只需把最前面的 S 改为 1。<strong>只有正常的有限正规数直接使用这条公式</strong>，零、次正规数和特殊值稍后单独处理。</p>
+      <h3 id="bias-arithmetic">有了偏置，加法和乘法要多算吗？</h3>
+      <p><strong>加法先对齐小数点，所需的指数差可以直接从编码算出。</strong>以同为 FP16 正规数的 8 与 0.125 为例。它们的实际指数是 3 与 −3，存储编码是 18 与 12。</p>
+      <div class="math-block">\[E_A-E_B=(e_A+15)-(e_B+15)=e_A-e_B=18-12=6.\]</div>
+      <p>因此把 0.125 的有效数字右移 6 位，统一写成乘以 2³ 的形式，再加有效数字。比较和相减都可以直接用带偏置的编码，省去了分别解码两个指数的步骤。</p>
+      <div class="math-block">\[8+0.125=(1.0)_2\,2^3+(0.000001)_2\,2^3=(1.000001)_2\,2^3=8.125.\]</div>
+      <p><strong>乘法把实际指数相加，输出指数编码需要扣掉一次偏置。</strong>直接加 18 与 12 会把偏置算两次，而输出编码只需要带一份偏置。把原式展开，就得到在规格化调整前的指数编码：</p>
+      <div class="math-block">\[(e_A+e_B)+15=(E_A-15)+(E_B-15)+15=E_A+E_B-15.\]</div>
+      <p>仍用刚才两数。有效数字相乘正好是 1，无需移动小数点。编码算出 18+12−15=15，实际指数为 0，所以 8×0.125=1。这里确实有一次固定常数的修正，硬件可以把它和指数求和一起实现，电路开销取决于实现。有效数字乘积也可能带来进一步的指数变化。比如 1.5×1.5=2.25，规格化成 1.125×2¹ 后，指数还要加 1。次正规数等情况则使用各自的规则。</p>
       <h3>同一个数换成 BF16、FP32、FP64</h3>
       <p>原数不变，改变的是字段容量与指数偏置。13.25 的二进制只需要 5 位小数，所以以下四种格式都能精确存下：</p>
       <pre><code>FP16  S/E/M = 1/5/10，bias=15
@@ -126,9 +142,9 @@ E5M2：这一段相邻刻度是 12 与 14
       <p>对 FP16、BF16、FP32、FP64 和这里的 E5M2，可用指数全一保留给特殊值的规则推导最大有限值：\((2-2^{-m})2^{(2^k-2)-b}\)，其中 k 是指数位数。<strong>E4M3FN 与 E2M1 是例外。</strong>E4M3FN 的指数全一仍能编码有限数，最大实际指数为 8；在这个指数下，尾数 <code>111</code> 留给 NaN，最大有限有效数字只能到 1.110₂，所以 1.75×256=448。它有 NaN，没有无穷。E2M1 则连 Inf/NaN 都没有。<a href="#ref-ptx">[4]</a></p>
 
       <h2 id="integers">六、INT8、UINT8 与 INT4：整数怎样表示小数</h2>
-      <p>普通整数编码直接按位权求和。<strong>INT8 和 UINT8 都存 8 位，也就是 1 字节。</strong>同一个字节读成什么数，取决于数据类型。两者的低 7 位权重相同，从左到右是 64、32、16、8、4、2、1。区别在最高位，UINT8 按 <strong>+128</strong> 计，INT8 补码按 <strong>−128</strong> 计。</p>
+      <p>普通整数编码直接按位权求和。<strong>INT8 和 UINT8 都存 8 位，也就是 1 字节。</strong>这一个字节保存的是位串，读成什么数由程序指定的数据类型决定。两者的低 7 位权重相同，从左到右是 64、32、16、8、4、2、1。最高位也包含在这 8 位内，UINT8 将它按 <strong>+128</strong> 计，INT8 补码将它按 <strong>−128</strong> 计。</p>
       <h3>为什么 INT8 负端到 −128，正端只到 127？</h3>
-      <p>INT8 的最高位可以叫符号位。它为 0 时，低 7 位提供 0～127，共 128 种，其中一种用来表示零。它为 1 时，先计入 −128，再加上低 7 位的 0～127，得到 −128～−1，也是 128 种。低位是在 <strong>−128 上做加法</strong>，所以不能把它们直接读成负数的绝对值。8 位也可以约定别的映射，补码选定这些位权后，边界就确定为 −128 和 127。若最高位按 UINT8 的规则计为 +128，后一半编码就读成 128～255。</p>
+      <p>INT8 的最高位可以叫符号位，它为 0 时数值非负，为 1 时数值为负，同时它也参与位权求和。为 0 时，低 7 位提供 0～127，共 128 种，其中一种用来表示零。为 1 时，先计入 −128，再加上低 7 位的 0～127，得到 −128～−1，也是 128 种。于是正数有 127 个，负数有 128 个，另有一个零。若最高位按 UINT8 的规则计为 +128，后一半编码就读成 128～255。</p>
       <p>推广到 n 位，补码最高位的权重是 \(-2^{n-1}\)，低位的最大和是 \(2^{n-1}-1\)，所以有符号范围是 \([-2^{n-1},2^{n-1}-1]\)，无符号范围是 \([0,2^n-1]\)。INT4 因此是 −8～7，UINT4 是 0～15。例如 <code>1011</code> 按 INT4 读是 −8+2+1=−5，按 UINT4 读是 8+2+1=11。</p>
       <h3>同一个字节，分别按 INT8 和 UINT8 手算</h3>
       <pre><code>例一　10000000（0x80）
@@ -140,7 +156,9 @@ INT8     −128 + 0 = −128
 UINT8    +128 + 123 = 251
 INT8     −128 + 123 = −5</code></pre>
       <p>反过来，把 −5 编成 8 位补码，可以先算 256−5=251，再把 251 写成 <code>11111011</code>。也可以把 +5 的 <code>00000101</code> 逐位取反得到 <code>11111010</code>，再加 1 得到同一个字节。补码按 256 取模，因此 <code>11111011</code> 加上表示 +5 的 <code>00000101</code> 得到 256，保留低 8 位正好回到零。同一套二进制加法就可以处理正数和负数的编码。</p>
-      <p>补码靠<strong>最高位的负权重</strong>编码负数。若先把位串按 UINT8 读出 U，最高位为 1 时就用 U−256，因为把最高位从 +128 改成 −128，差了 256。最高位为 0 时直接读 U。这与浮点指数域每个正规编码都减同一个 bias 的规则不同。<strong>这些是整数编码本身的范围</strong>，量化后原始数值的范围还取决于下面的 scale 和零点。</p>
+      <h3 id="integer-bias">能不能也用偏置，让 8 位表示 −127～128？</h3>
+      <p>可以设计这样的编码。设 U 为位串的无符号读数，统一用 U−127 得到实际值，就会从 −127 排到 +128。此时 <code>01111111</code> 表示零，+5 和 −5 分别存成 132 和 122。直接将这两个编码相加得到 254，还要减去一次 127，才回到零的编码 127。</p>
+      <p>INT8 补码选择保留整数的低 8 位。它让 <code>00000000</code> 表示零，并且可以像上例那样直接相加、保留低位。若先把补码按 UINT8 读出 U，最高位为 1 时用 U−256，因为把最高位从 +128 改成 −128，差了 256。最高位为 0 时直接读 U。<strong>减 256 只发生在最高位为 1 时</strong>，而偏置编码会对所有编码减同一个常数。以上边界都是整数编码本身的范围，量化后原始数值的范围还取决于 scale 和零点。</p>
       <h3>有了 scale，整数刻度才对应小数</h3>
       <p>最常见的仿射量化可写成下面两式。s&gt;0 是反量化乘数，z 是整数零点；clip 表示把超出编码范围的结果截到边界：</p>
       <div class="math-block">\[q=\operatorname{clip}\left(\operatorname{round}(x/s)+z,q_{\min},q_{\max}\right),\qquad \hat{x}=s(q-z).\]</div>
