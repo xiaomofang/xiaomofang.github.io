@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="description" content="从 Kimi Linear 原论文推导 KDA 状态更新与分块并行，跟踪 vLLM-Ascend 请求，解释 32、64、128 的块大小取舍，并比较主流注意力机制。" />
+  <title>Kimi Delta Attention 深度解析｜从记忆更新到混合注意力</title>
+  <script>
+    try {
+      const theme = localStorage.getItem("yichuan-theme");
+      document.documentElement.dataset.theme = theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "day");
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="../../styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <style>
+    .kda-article .post-page-content a, .kda-article .post-lead a { color: var(--accent); }
+    .kda-article p code, .kda-article li code, .kda-article td code { white-space: normal; overflow-wrap: anywhere; }
+    .kda-article [id^="chunk-size"], .kda-article #retention-rate { scroll-margin-top: 80px; }
+    .kda-visual { margin: 1.5rem 0; padding: clamp(.85rem, 3vw, 1.4rem); border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 19%, transparent); border-radius: 12px; }
+    .kda-visual figcaption { margin-top: .9rem; font-size: .88rem; opacity: .84; }
+    .kda-visual h3 { margin: 0 0 .8rem; }
+    .kda-visual p { margin: .35rem 0 0; }
+    .kda-visual .kda-nodes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; list-style: none; padding: 0; margin: 0; }
+    .kda-visual .kda-node { position: relative; margin: 0; min-width: 0; padding: .65rem; border-top: 2px solid var(--hue-blue, currentColor); background: color-mix(in srgb, currentColor 5%, transparent); }
+    .kda-node strong, .kda-node samp, .kda-node span { display: block; overflow-wrap: anywhere; }
+    .kda-node samp { margin-top: .3rem; }
+    .kda-node span { font-size: .85rem; }
+    .kda-node:not(:last-child)::after { position: absolute; right: -.57rem; top: .68rem; content: "→"; z-index: 1; }
+    .kda-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; margin: .8rem 0 1rem; }
+    .kda-controls label { display: grid; gap: .25rem; }
+    .kda-controls input { width: 100%; margin: 0; accent-color: var(--hue-blue, currentColor); }
+    .kda-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
+    .kda-actions button { padding: .3rem .65rem; border: 1px solid currentColor; border-radius: 5px; color: inherit; font: inherit; background: transparent; cursor: pointer; }
+    .kda-layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; }
+    .kda-layers span { padding: .55rem .25rem; text-align: center; border-bottom: 2px solid var(--hue-blue, currentColor); background: color-mix(in srgb, currentColor 5%, transparent); }
+    .kda-layers span:last-child { border-color: var(--hue-orange, currentColor); }
+    .kda-lane { display: grid; grid-template-columns: 8rem 1fr; column-gap: 1rem; padding: .65rem 0; border-top: 1px solid color-mix(in srgb, currentColor 17%, transparent); }
+    .kda-lane strong { color: var(--hue-blue, currentColor); }
+    .kda-lane span { min-width: 0; }
+    .kda-table { position: relative; overflow-x: auto; }
+    .kda-table .decision-table { min-width: 36rem; margin: 0; }
+    .kda-chapters { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin: 1.25rem 0; }
+    @media (max-width: 620px) {
+      .kda-visual .kda-nodes { grid-template-columns: 1fr; }
+      .kda-node:not(:last-child)::after { content: "↓"; top: auto; bottom: -.67rem; right: .65rem; }
+      .kda-controls { grid-template-columns: 1fr; gap: .45rem; }
+      .kda-lane { grid-template-columns: 1fr; row-gap: .2rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span></div>
+  <canvas id="star-canvas"></canvas>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="../../index.html" class="logo"><span class="logo-dot"></span><span class="logo-text">MOFANG</span></a>
+      <div class="header-actions">
+        <nav class="site-nav"><a href="../../index.html">← Back</a></nav>
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="site-main">
+    <article class="post-page kda-article">
+      <header class="post-page-header">
+        <p class="post-page-category">Basic Knowledge</p>
+        <h1 class="post-page-title">Kimi Delta Attention 深度解析</h1>
+        <p class="post-lead">模型怎样用一张固定大小的矩阵记住不断增长的上下文？KDA 在每一步独立衰减记忆的各个通道，沿当前 key 修正读回误差，再把更新后的状态交给 query。Kimi Linear 则把这种记忆与全局 MLA 放在同一模型里，让部分层仍能按 token 搜索历史。<a href="https://arxiv.org/html/2510.26692v1">Kimi Linear 技术报告</a></p>
+        <div class="post-page-keywords" aria-label="关键词">
+          <a class="post-keyword-chip" href="../../index.html?keyword=attention">Attention 加速</a>
+          <a class="post-keyword-chip" href="../../index.html?keyword=hardware">硬件与 Kernel</a>
+        </div>
+        <p class="post-page-meta" data-date="2026-12-02" data-author="MOFANG">2026年12月2日</p>
+      </header>
+
+      <section class="post-page-content">
+        <nav class="kda-chapters" aria-label="文章目录">
+          <a href="#memory">状态怎样更新</a><a href="#retention-rate">通道与保留率</a><a href="#parallel">分块并行</a><a href="#chunk-size">请求中的 Chunk Size</a><a href="#results">论文结果</a><a href="#history">演变时间线</a><a href="#choices">当下怎么选</a>
+        </nav>
+
+        <h2 id="memory">一、从读历史 token 到读一张状态矩阵</h2>
+        <p>在因果 softmax attention 里，当前 query 和历史每个 key 打分，再用归一化后的权重加权对应的 value。比如代码助手在生成补丁时，可以对照先前出现的多个同名函数，再根据当前上下文决定检索哪一处。模型的全局层要保留支持这种逐位置访问的历史表示，常用的实现是 KV cache。<a href="https://arxiv.org/abs/1706.03762">Transformer 原论文</a></p>
+        <p>早期核化线性注意力把相似度写成特征向量的内积 \(\phi(q)^\top\phi(k)\)，利用结合律，把所有历史的外积加总到矩阵里。归一化版本还维护 \(\sum_i\phi(k_i)\) 作为分母所需的状态。KDA 也用矩阵状态，但它的更新来自 delta rule。给定同一个 key，简单累加会把旧值和新值都写进去。Delta rule 先询问矩阵「现在读到了什么」，再按读回误差修正状态。<a href="https://arxiv.org/abs/2006.16236">Transformers are RNNs</a> · <a href="https://arxiv.org/abs/2102.11174">Fast Weight Programmers</a></p>
+
+        <h3>单头递推的四步</h3>
+        <p>采用论文的列向量约定。\(q_t,k_t,\alpha_t\in\mathbb R^{d_k}\)，\(v_t,o_t\in\mathbb R^{d_v}\)，\(S_t\in\mathbb R^{d_k\times d_v}\)。令 \(D_t=\operatorname{Diag}(\alpha_t)\)。读回预测值 \(\hat v_t\) 时用衰减后的旧状态，计算输出 \(o_t\) 时用本步写入后的状态。</p>
+        <div class="math-block">
+          \[
+          \begin{aligned}
+          \bar S_t &= D_t S_{t-1},                       &amp;
+          \hat v_t &= \bar S_t^\top k_t,\\
+          S_t &= \bar S_t+\beta_t k_t(v_t-\hat v_t)^\top,&amp;
+          o_t &= S_t^\top q_t.
+          \end{aligned}
+          \]
+        </div>
+
+        <h3 id="retention-rate">两个通道对应哪两行，保留率怎么算</h3>
+        <p>滑块图只画<strong>一个 head</strong>，把这个 head 的 key 和 query 都缩成两个特征坐标。\(k=(0.6,0.8)^\top\) 的两个坐标对应状态 \(S\) 的两行，每行存一整条 \(d_v\) 维的向量。每来一个 token，模型就算出这一 token 的 key 和 query，读写同一张状态矩阵。读状态时，query 的第 \(i\) 个坐标给第 \(i\) 行加权。图里 \(q=(0,1)^\top\)，所以输出只取写入后的第二行。Kimi Linear 实验每头有 128 个 key 通道，对应 128 行和每步 128 个保留率。<a href="https://arxiv.org/html/2510.26692v1#S3">Kimi Linear 式 (1)</a> · <a href="https://arxiv.org/html/2510.26692v1#S4">§4</a></p>
+        <p>先把 value 维度画成 3，可以看清保留门怎么乘。对状态里的任意一个元素，都有 \(\bar S_t[i,j]=\alpha_{t,i}S_{t-1}[i,j]\)。第一个系数 \(0.25\) 保留第一行每个分量的 25%，第二个系数 \(0.75\) 保留第二行每个分量的 75%。两个系数分别作用在各自行上，可以同时接近 1。这个矩阵的第一列就是下方滑块用的一列状态 \((8,4)^\top\)。</p>
+        <div class="math-block">
+          \[
+          \underbrace{\begin{bmatrix}0.25&amp;0\\0&amp;0.75\end{bmatrix}}_{\text{保留门}}
+          \underbrace{\begin{bmatrix}8&amp;1&amp;-2\\4&amp;6&amp;3\end{bmatrix}}_{\text{旧状态}}
+          =
+          \underbrace{\begin{bmatrix}2&amp;0.25&amp;-0.5\\3&amp;4.5&amp;2.25\end{bmatrix}}_{\text{衰减后}}
+          \]
+        </div>
+        <p>模型每读到一个 token，就根据这一层的输入隐藏向量 \(x_t\) 重算保留率。先经两次可学习的线性投影得到原始分数 \(z_t^h=W_\alpha^{\uparrow,h}W_\alpha^\downarrow x_t\)，给第 \(h\) 个 head 产生 \(d_k\) 个分数。接着以原始 Kimi Linear 的负 Softplus 门为例，对其中第 \(i\) 个分数加偏置并计算对数保留率 \(g^h_{t,i}\)，最后指数化得到乘在那一行上的 \(\alpha^h_{t,i}\)。</p>
+        <div class="math-block">
+          \[
+          \begin{aligned}
+          u_{t,i}^h &amp;= z_{t,i}^h + b_i^h,\\
+          g_{t,i}^h &amp;= -e^{a_h}\underbrace{\ln(1+e^{u_{t,i}^h})}_{\operatorname{softplus}(u_{t,i}^h)},\\
+          \alpha_{t,i}^h &amp;= e^{g_{t,i}^h}.
+          \end{aligned}
+          \]
+        </div>
+        <p>\(a_h\) 是这一头共享的可学习对数尺度，代码中对应 <code>A_log</code>。\(b_i^h\) 是每个通道自己的偏置，对应 <code>dt_bias</code>。由于 \(g_{t,i}^h\) 为负，保留率落在 0 和 1 之间。把 \(a_h\) 和偏置都设为 0，公式简化成 \(\alpha=1/(1+e^z)\)。用 \(z_1=\ln 3\)、\(z_2=-\ln 3\) 就能算出滑块的默认值 \(1/4\) 和 \(3/4\)。拖动滑块相当于直接指定算好的 \(\alpha\)，从而单独观察下一步的矩阵变化。<a href="https://arxiv.org/html/2510.26692v1#S4">Kimi Linear 的门投影</a> · <a href="https://github.com/fla-org/flash-linear-attention/blob/main/fla/ops/kda/chunk.py">FLA 的门参数</a></p>
+        <p>Kimi K3 采用有界版本，把中间一步换成 \(g_{t,i}^h=g_{\min}\operatorname{sigmoid}(e^{a_h}u_{t,i}^h)\)，再照常取 \(\alpha=e^g\)。例如 \(g_{\min}=-5\) 会把每步保留率的下界抬到 \(e^{-5}\approx0.0067\)。保留率依旧逐行作用，变化发生在从输入分数到保留率的映射。<a href="https://arxiv.org/html/2607.24653#S2.SS1.SSS1">Kimi K3 §2.1.1</a></p>
+
+        <figure class="kda-visual" id="kda-lab" aria-labelledby="kda-lab-title">
+          <h3 id="kda-lab-title">固定输入下的单步状态更新</h3>
+          <p>旧状态 S = (8, 4)，k = (0.6, 0.8)，v = 6，q = (0, 1)。</p>
+          <div class="kda-controls">
+            <label for="kda-alpha-1"><span>通道 1 保留率 α₁ <output id="kda-alpha-1-value" for="kda-alpha-1">0.25</output></span><input id="kda-alpha-1" type="range" min="0" max="1" step=".01" value=".25" /></label>
+            <label for="kda-alpha-2"><span>通道 2 保留率 α₂ <output id="kda-alpha-2-value" for="kda-alpha-2">0.75</output></span><input id="kda-alpha-2" type="range" min="0" max="1" step=".01" value=".75" /></label>
+            <label for="kda-beta"><span>误差修正率 β <output id="kda-beta-value" for="kda-beta">0.50</output></span><input id="kda-beta" type="range" min="0" max="1" step=".01" value=".50" /></label>
+          </div>
+          <ol class="kda-nodes" aria-live="polite">
+            <li class="kda-node"><strong>衰减两行</strong><samp id="kda-decayed">(2.00, 3.00)</samp><span>第 1 行乘 α₁，第 2 行乘 α₂</span></li>
+            <li class="kda-node"><strong>沿 k 读回</strong><samp id="kda-predicted">3.60</samp><span>误差 <samp id="kda-error">2.40</samp></span></li>
+            <li class="kda-node"><strong>按误差写入</strong><samp id="kda-updated">(2.72, 3.96)</samp><span>增加 <samp id="kda-write">(0.72, 0.96)</samp></span></li>
+            <li class="kda-node"><strong>沿 q 读取</strong><samp id="kda-output">3.96</samp><span>q 只读取第二行</span></li>
+          </ol>
+          <div class="kda-actions">
+            <button id="kda-default" type="button">按通道衰减</button>
+            <button id="kda-scalar" type="button">同一衰减率 0.50</button>
+          </div>
+          <figcaption>本例取 \(d_k=2,d_v=1\)。切换到同一衰减率，两个通道的平均保留率仍为 0.50，输出随衰减分布变成 2.80。数字是教学用构造，计算遵循原论文式 (1)。</figcaption>
+        </figure>
+        <p>默认例子里，衰减将 \((8,4)\) 变成 \((2,3)\)。投到 \(k\) 上得到 \(0.6\times2+0.8\times3=3.6\)。误差为 \(2.4\)，乘 \(\beta=0.5\) 得 \(1.2\)，再分别乘 \(0.6\) 和 \(0.8\)，即两行各增加 \(0.72\) 和 \(0.96\)。最后沿 \(q\) 读到 \(3.96\)。这里 \(v=6\) 是写入目标，\(o=3.96\) 是沿另一方向的读取结果。</p>
+
+        <h3>为什么它叫 delta rule</h3>
+        <p>把一个 head 的状态看成从 key 到 value 的线性映射。对当前样本的平方误差 \(\frac12\|S^\top k_t-v_t\|_2^2\)，在 \(\bar S_t\) 处的梯度是 \(k_t(\bar S_t^\top k_t-v_t)^\top\)。用步长 \(\beta_t\) 做一次梯度下降，正好得到状态修正式。对单位长度的 \(k_t\)，读同一个方向得到 \((1-\beta_t)\hat v_t+\beta_t v_t\)。设 \(\beta_t=1\)，写入后沿这个 key 读回刚写下的 value。</p>
+        <p>例如旧状态为 \((4,0)\)、\(k=(1,0)\)、目标 \(v=7\)，令两行保持不衰减。直接累加得到 \((11,0)\)，delta rule 写入 \(7-4=3\)，得到 \((7,0)\)。若另一个 key 为 \((0.6,0.8)\)，同一次更新也会让它的读数增加 \(1.8\)。这就是共享状态里的干扰。附带的既有信息会怎样变化，取决于 key 的夹角和衰减。<a href="https://arxiv.org/html/2510.26692v1#S3">Kimi Linear §3</a></p>
+
+        <h3>KDA 相对 Gated DeltaNet 改了什么</h3>
+        <p>Gated DeltaNet 给同一个 head 的所有行用同一个保留率，即 \(D_t=\alpha_t I\)。KDA 让每行有自己的保留率，即 \(D_t=\operatorname{Diag}(\alpha_t)\)。图中的「同一衰减率 0.50」可以模拟标量门。两者都用每个 token、每头一个写入步长 \(\beta_t\) 决定沿当前 key 修正多少误差。读出之后的输出门再控制送到下一层的向量。<a href="https://arxiv.org/abs/2412.06464">Gated DeltaNet</a> · <a href="https://arxiv.org/html/2510.26692v1#S4">Kimi Linear §4</a></p>
+        <p>真实层从输入分别投影得到 \(q,k,v\)，经过因果短卷积和 Swish，\(q,k\) 再做 L2 归一化。输入还驱动低秩参数化的衰减门、sigmoid 写入门与输出门。KDA 核心的结果再经过带门控的 RMSNorm 和输出投影。原论文实验使用 \(d_k=d_v=128\)。在 Flash Linear Attention（FLA）实现中，可从 <code>KimiDeltaAttention.forward</code> 跟到 <code>chunk_kda</code> 与 <code>fused_recurrent_kda</code>，再查看状态和短卷积缓存的更新。<a href="https://arxiv.org/html/2510.26692v1#S4">Kimi Linear §4</a> · <a href="https://github.com/fla-org/flash-linear-attention/blob/main/fla/layers/kda.py">FLA KDA 层</a></p>
+
+        <h2 id="parallel">二、为什么固定状态还能做高效 prefill</h2>
+        <h3>把递推写成对角减秩一</h3>
+        <div class="math-block">
+          \[
+          S_t=A_t S_{t-1}+\beta_t k_t v_t^\top,\qquad
+          A_t=(I-\beta_t k_t k_t^\top)D_t
+             =D_t-\beta_t k_t(k_t\odot\alpha_t)^\top.
+          \]
+        </div>
+        <p>这里先乘 \(D_t\)，再做沿 \(k_t\) 的秩一修正。向量衰减时，两者通常无法交换。一般的对角加低秩（DPLR）形式允许两个秩一因子分别产生。KDA 将它们绑定为 \(\beta_t k_t\) 和 \(k_t\odot\alpha_t\)，这让两个因子共享同一个 key，给 kernel 复用块内相似度计算留出空间。逐 token 解码可直接做逐行衰减、矩阵向量读回与外积更新，无需构造 \(d_k\times d_k\) 转移矩阵。<a href="https://arxiv.org/html/2510.26692v1#S6.SS2">Kimi Linear §6.2</a></p>
+        <p>这也给出单步的稳定性直觉。单位 \(k_t\) 下，\(I-\beta_t k_tk_t^\top\) 把 \(k_t\) 方向缩放到 \(1-\beta_t\) 倍，在正交方向上是恒等映射。当 \(\beta_t\in[0,1]\) 且各通道保留率至多为 1，这两个因子的算子范数都至多为 1。因此在固定当前输入的情况下，旧状态中的小扰动经这一步转移不会被放大。</p>
+
+        <h3>把块内依赖移进一个下三角系统</h3>
+        <p>在一个长度为 \(C\) 的块里，对 token 重新编号 \(i=1,\dots,C\)，进入块的状态记作 \(S_0\)。令 \(D_{a:b}=D_b\cdots D_a\)，空乘积为 \(I\)。把写入残差记成 \(e_i=\beta_i(v_i-S_{i-1}^{\top}D_i k_i)\)。从 \(S_i=D_iS_{i-1}+k_i e_i^\top\) 展开，可按旧状态与各次写入的来源分解。</p>
+        <div class="math-block">
+          \[
+          \begin{aligned}
+          S_i &= D_{1:i}S_0+\sum_{j\le i}D_{j+1:i}k_j e_j^\top,\\
+          o_i &= S_0^\top D_{1:i}q_i+
+          \sum_{j\le i} e_j\left(k_j^\top D_{j+1:i}q_i\right).
+          \end{aligned}
+          \]
+        </div>
+        <p>将展开式代回 \(e_i\)，所有较早的 \(e_j\) 都移到等号左边。令 \(E,V\) 的第 \(i\) 行分别为 \(e_i^\top,v_i^\top\)，得到只依赖块内系数的严格下三角矩阵 \(L\)。</p>
+        <div class="math-block">
+          \[
+          \begin{aligned}
+          L_{ij}&amp;=\beta_i k_i^\top D_{j+1:i}k_j\quad(j&lt;i),\qquad
+          L_{ij}=0\quad(j\ge i),\\
+          B_{i,:}&amp;=\beta_i k_i^\top D_{1:i},\\
+          (I+L)E&amp;=\operatorname{Diag}(\beta)V-BS_0.
+          \end{aligned}
+          \]
+        </div>
+        <p>用同一个三角系统分别解右侧两项，就有 \(E=U-WS_0\)。其中 \((I+L)U=\operatorname{Diag}(\beta)V\)，\((I+L)W=B\)。各块可以先并行计算 \(U,W\)。一旦块拿到入口状态，它就能算出本块的残差、输出和出口状态。计算写入残差时只依赖 \(j&lt;i\)，计算输出时允许 \(j=i\)。这是原论文式 (3)–(9) 的等价写法。<a href="https://arxiv.org/html/2510.26692v1#S3.SS1">Kimi Linear §3.1</a></p>
+        <figure class="kda-visual" aria-labelledby="kda-chunk-title">
+          <h3 id="kda-chunk-title">块内并行计算与块间状态传递</h3>
+          <div class="kda-lane"><strong>独立的准备工作</strong><span>块 1：计算 \(L_1,U_1,W_1\) ｜ 块 2：计算 \(L_2,U_2,W_2\) ｜ 块 3：计算 \(L_3,U_3,W_3\)</span></div>
+          <div class="kda-lane"><strong>状态的依赖方向</strong><span>\(S_0\) → 块 1 → \(S_C\) → 块 2 → \(S_{2C}\) → 块 3 → \(S_{3C}\)</span></div>
+          <div class="kda-lane"><strong>每块的输出</strong><span>入口状态和块内 \(U,W\) → 残差 \(E\) → 因果读出 \(o_{1:C}\) 与出口状态</span></div>
+          <figcaption>不同块可同时构造局部系数。论文采用块间递推、块内矩阵运算，以有限的块内额外工作换取更高的 Tensor Core 利用率。</figcaption>
+        </figure>
+        <p>一个两 token 的检查可以看出为何有下三角项。取一维、\(S_0=0\)、\(k_1=k_2=1\)、\(\alpha_1=\alpha_2=0.5\)、\(\beta_1=\beta_2=0.5\)、\(v_1=4,v_2=6\)。\(e_1=2\)，\(L_{21}=0.25\)，所以 \(e_2=3-0.25\times2=2.5\)。块末 \(S_2=0.5\times2+2.5=3.5\)，等于逐 token 更新的结果。</p>
+
+        <h3>性能来自结构与 kernel 的配合</h3>
+        <p>在块内计算中，连续衰减的乘积可能很小。为复用矩阵乘法而把区间衰减写成两个前缀的商，会引入低精度下的数值问题。论文用对数域与二级分块处理这一环节。绑定两个秩一因子后，原论文报告二级分块中这类矩阵计算从四组减到两组，跨块和输出部分还省掉约三次矩阵乘法。图 2 的单算子测试使用 batch=1、16 个 head，最长测到 64K，相对论文实现的通用 DPLR kernel 接近两倍。<a href="https://arxiv.org/html/2510.26692v1#S3.SS2">Kimi Linear §3.2</a> · <a href="https://arxiv.org/html/2510.26692v1#S6.SS2">§6.2</a> · <a href="https://github.com/fla-org/flash-linear-attention/tree/main/fla/ops/kda">FLA KDA 算子</a></p>
+        <p>每头的逐 token 递推计算与状态大小都随 \(d_kd_v\) 增长，并且对已处理长度 \(T\) 保持固定。训练和 prefill 使用分块算子。原论文按 \(d_k=d_v=d_h\) 估算每头计算量 \(6Td_h^2+3TCd_h+TC^2\)，固定块大小 \(C\) 和头宽后随 \(T\) 线性增长。这里统计的是 KDA 注意力计算。训练激活、短卷积缓存、投影与 MoE 有各自的开销，混合模型的全局层也有自己的计算和缓存。<a href="https://arxiv.org/html/2510.26692v1#S6.SS3">Kimi Linear §6.3</a></p>
+        <p>固定状态也有起步成本。一份 \(128\times128\) 的状态有 16,384 个元素，比一头存 32 个 token 的标准 K、V（\(2\times32\times128=8{,}192\) 个元素）更大。若假设精度相同且只比较状态与这一份 KV，二者在 64 个 token 处持平。整层的交叉点还取决于 head 布局、状态精度与 KV 压缩方式。这个计算解释了为什么长上下文更容易体现固定状态的存储优势。</p>
+
+        <h2 id="chunk-size">三、一次请求里的 Chunk Size</h2>
+        <p>以下用 GLM-5.3-Flash 在 vLLM-Ascend v0.30.0 上的一条普通请求为例。先以冷缓存、单请求、无投机解码跟踪数据流，再看这一路径上把 KDA prefill 的 <code>chunk_size</code> 从 64 改为 32 或 128 会发生什么。上一节的 \(C\) 对应算子沿 token 轴一次联合处理的长度，Triton 里通常记成 <code>BT</code>。<a href="https://github.com/vllm-project/vllm-ascend/tree/v0.30.0">vLLM-Ascend v0.30.0</a></p>
+
+        <h3 id="chunk-size-which">一个请求会遇到四种粒度</h3>
+        <div class="kda-table" tabindex="0" aria-label="一次请求的四种分块粒度">
+          <table class="decision-table">
+            <caption>粒度由哪一层决定</caption>
+            <thead><tr><th scope="col">粒度</th><th scope="col">它切的是什么</th><th scope="col">代码里的用途</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">调度分段</th><td>一轮 forward 给各请求分配多少新 token</td><td><code>Scheduler.schedule()</code> 用 <code>max_num_batched_tokens</code> 等约束生成 <code>num_scheduled_tokens</code>。同一请求的 prompt 可分多轮进入模型。</td></tr>
+              <tr><th scope="row">缓存块或状态槽</th><td>跨轮次如何分配、定位、复用 KV 和线性状态</td><td>缓存管理器和 <code>state_indices</code> 负责。KDA 的状态页容纳短卷积历史与每头的递推矩阵。启用前缀缓存后，还可能在选定边界留存快照。</td></tr>
+              <tr><th scope="row">KDA 计算块 \(C\)</th><td>一次 prefill 调用内，一条序列的新增 token 如何再切块</td><td><code>chunk_size</code> 同时决定索引、块内面板宽度和跨块递推的步数。</td></tr>
+              <tr><th scope="row">块内子块或 tile</th><td>一次 kernel 内如何布置矩阵计算和访存</td><td>例如 Triton 三角求解将 \(C=64\) 拆成四个 16×16 的对角子块；沿 key/value 通道还有独立的 tile 参数。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>例如，调小 <code>max_num_batched_tokens</code> 会改变 prefill 与 decode 在服务端如何抢占同一轮预算。调小 KDA 的 <code>BT</code> 会改变这一轮里算子的分块形状。两件事可以独立变化。GLM-5.3-Flash 的 head 维度也可以是 128，它描述状态的宽高，跟 \(C=128\) 所描述的 token 数是两个轴。<a href="https://docs.vllm.ai/en/latest/configuration/optimization.html#chunked-prefill">vLLM 的 Chunked Prefill</a> · <a href="https://docs.vllm.ai/en/latest/design/hybrid_kv_cache_manager/">混合缓存管理器</a></p>
+
+        <h3 id="chunk-size-request">从提交 prompt 到生成第二个 token</h3>
+        <p>客户端提交 <code>POST /v1/chat/completions</code>。服务端渲染 chat template、完成分词，将 token IDs 和采样参数交给 <code>AsyncLLM.generate()</code>。EngineCore 接收请求。在 <code>step()</code> 中，它从 <code>Scheduler.schedule()</code> 取本轮的新 token 数和缓存分配，再把结果交给 <code>model_executor.execute_model()</code>。模型 runner 用这一轮的请求顺序和 token 数生成累积偏移 <code>query_start_loc</code> 及缓存表。GLM 的 KDA 层随后从 forward context 取对应 attention metadata，区分 prefill 段与普通 decode 段。<a href="https://github.com/vllm-project/vllm/blob/v0.30.0/vllm/entrypoints/openai/chat_completion/serving.py">Chat Completions 入口</a> · <a href="https://github.com/vllm-project/vllm/blob/v0.30.0/vllm/v1/engine/async_llm.py">AsyncLLM</a> · <a href="https://github.com/vllm-project/vllm/blob/v0.30.0/vllm/v1/engine/core.py">EngineCore</a> · <a href="https://github.com/vllm-project/vllm/blob/v0.30.0/vllm/v1/core/sched/scheduler.py">Scheduler</a></p>
+        <figure class="kda-visual" aria-labelledby="kda-request-flow-title">
+          <h3 id="kda-request-flow-title">一个 330-token prompt，分两轮 prefill</h3>
+          <div class="kda-lane"><strong>调度第 1 轮</strong><span>送入位置 <code>[0, 256)</code>，KDA 按 64 + 64 + 64 + 64 处理。空状态 \(S_0\) → \(S_{64}\) → \(S_{128}\) → \(S_{192}\) → \(S_{256}\)。</span></div>
+          <div class="kda-lane"><strong>调度第 2 轮</strong><span>送入 <code>[256, 330)</code> 的 74 个新 token，KDA 按 64 + 10 处理。取回 \(S_{256}\) → \(S_{320}\) → \(S_{330}\)。最后一个 prompt 位置的 logits 采样出 \(y_1\)。</span></div>
+          <div class="kda-lane"><strong>第 1 轮 decode</strong><span>模型输入 \(y_1\)，逐 token 更新 \(S_{330}\) → \(S_{331}\)。这一轮的 logits 采样出 \(y_2\)，供下一轮输入。</span></div>
+          <figcaption>假设调度器实际安排 256 和 74 个 token，且 prefill 的 <code>BT=64</code>。下标表示状态已吸收的 token 数，每个 KDA 层独立持有自己的状态。跨调度轮次传递状态；跨块传递的数值在一次 prefill 调用内部产生。</figcaption>
+        </figure>
+        <p>第 1 轮先缓存处理完的短卷积历史与 \(S_{256}\)。第 2 轮只送入剩余 74 个 token，因果短卷积从自己的历史接上，KDA 从 \(S_{256}\) 接上。最后一轮 prefill 的 logits 交给 <code>sample_tokens()</code>，得到 \(y_1\)。前端处理生成结果并可将它作为流式响应返回。随后模型再次消费 \(y_1\)，普通 decode 直接调融合递推算子，在一个 token 上完成衰减、误差写入和读出。此时影响单步输出的是当前输入和已有状态，prefill 的块宽只可能经上一阶段的浮点舍入有所传递。这个版本还可以把已有状态的单 token prefill 尾段交给递推路径。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/models/glm5next/kda.py#L539-L582">GLM KDA 路由</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/gdn_attn_builder.py">单 token metadata 分类</a></p>
+
+        <h3 id="chunk-size-metadata">从 runner 的 token 偏移到 KDA 的块索引</h3>
+        <p>在 Ascend 的 <code>worker/model_runner_v1.py</code> 中，<code>execute_model()</code> 调用 <code>_build_attention_metadata()</code>。GLM KDA 复用 <code>AscendGDNAttentionMetadataBuilder</code>，为普通 prefill 整理 <code>cu_seqlens</code>、状态槽与分块描述。模型层 <code>models/glm5next/kda.py</code> 投影出 QKV、写入门、衰减门和输出门的输入，沿 prefill 与 decode 各自的查询边界执行因果短卷积，把 Q/K/V 整理成类似 <code>[1, T, H_local, D]</code> 的打包形状，再按段分派到 <code>ops/kda.py</code> 中的 chunk 或 recurrent 封装。输出经过门控 RMSNorm 和输出投影，继续进入后续网络层。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/worker/model_runner_v1.py">Ascend Model Runner</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/gdn_attn_builder.py">metadata builder</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/models/glm5next/kda.py">GLM KDA 层</a></p>
+        <p>设上一例第二轮的 74 个 prefill token 和另一条请求的 41 个 prefill token 打包后交给同一次算子调用。<code>cu_seqlens=[0,74,115]</code> 标记两段新 token 在打包张量里的起止位置。如果本轮还有排在前面的 decode token，builder 会剥掉这部分偏移，再为 prefill 构造块描述。历史状态各有独立槽位，起止位置只围住当前发给 kernel 的新 token。<code>chunk_indices</code> 的一行是 <code>(序列号, 该序列内块号)</code>，<code>chunk_offsets</code> 给出每条序列在打平的块数组中从哪里开始。</p>
+        <pre><code class="language-python"># 等价的索引构造。真实服务在 metadata builder 里准备这些数据。
+cu_seqlens = [0, 74, 115]
+C = 64
+chunk_indices, chunk_offsets = [], [0]
+for seq in range(len(cu_seqlens) - 1):
+    length = cu_seqlens[seq + 1] - cu_seqlens[seq]
+    n_chunks = (length + C - 1) // C
+    chunk_indices.extend((seq, i) for i in range(n_chunks))
+    chunk_offsets.append(chunk_offsets[-1] + n_chunks)
+# C=64: indices [(0,0), (0,1), (1,0)], offsets [0,2,3]
+# C=32: indices [(0,0), (0,1), (0,2), (1,0), (1,1)], offsets [0,3,5]</code></pre>
+        <p>在 \(C=64\) 下，第 0 条序列的第二块只剩 10 个 token。定位公式是 <code>begin = cu_seqlens[seq] + chunk_id * C</code>、<code>end = min(begin + C, cu_seqlens[seq + 1])</code>。尾块的算子加载和写回用有效长度做掩码，止于下一条序列之前。把 64 的索引直接交给 32 的 kernel，既会改错起点，也会缺少长度超过 32 的块描述，因而 metadata 必须和算子一起切换。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/utils.py">块索引和偏移工具</a></p>
+        <p>进入模型算子后，<code>gather_initial_states()</code> 先只取当前活跃 prefill 段需要的状态。没有有效历史的段取零，续算段取回对应槽位。GLM 封装将输入状态准备成 FP32、连续的 V-first 布局，逻辑上是 <code>[N, H, D_v, D_k]</code>，与前文采用的矩阵方向互为转置。算出输出与每段的 <code>final_state</code> 后，<code>scatter_states()</code> 按同一段顺序写回状态池。块内中间态、块边界的临时状态和服务持久化的状态因此有各自的生命周期。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/models/glm5next/ops/kda.py">GLM chunk/decode 算子封装</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/models/glm5next/ops/state_ops.py">状态 gather/scatter</a></p>
+
+        <h3 id="chunk-size-kernel">算子内部每一步怎样用到 \(C\)</h3>
+        <p>以 Ascend Triton 实现为例，<code>chunk_kda_with_fused_gate()</code> 接收 raw gate，形成通道对数衰减，再进入 <code>chunk_kda_fwd()</code>。上一节的分块推导可以逐步对应到以下代码。普通 AscendC 路径把对应工作封装进一个完整的 chunk 算子，以下函数名用于定位 Triton 路径。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/kda.py">Ascend Triton KDA</a></p>
+        <ol>
+          <li><code>chunk_local_cumsum</code> 按每个 <code>BT</code> 重置对数衰减的前缀和；块内两位置的前缀差给出区间衰减。</li>
+          <li><code>chunk_kda_scaled_dot_kkt_fwd</code> 生成块内带门控的 K–K 依赖与 Q–K 读出项。面板形状包含运行时打包长度和 <code>BT</code>，典型为 <code>[B, T, H, BT]</code>。前者形成上一节的严格下三角项，后者的输出读出包含当前 token。</li>
+          <li><code>solve_tril_kda</code> 处理每块的三角系统，再由 <code>recompute_w_u_fwd</code> 结合 K/V、β 和衰减得到等价的 \(W,U\)。这部分只用块内数据。</li>
+          <li><code>chunk_gated_delta_rule_fwd_h_kda</code> 沿本序列的块顺序推进状态，计算修正后的 value，保存输出 kernel 所需的块入口状态与最终状态。各序列从 <code>chunk_offsets</code> 对应的位置开始。</li>
+          <li><code>chunk_gla_fwd_o_gk</code> 合并入口状态和本块的因果读出，得到各 token 的输出。块的宽度、索引和尾部掩码仍需与前面的面板一致。</li>
+        </ol>
+        <p>因此 \(C\) 同时改变了块内 token 对数和跨块状态交接次数。以这条 Triton 实现为例，\(T C\) 决定每头块内面板的元素数，含各块入口状态的中间张量 <code>h</code> 则按块数乘 \(D_kD_v\) 增长。块宽翻倍时，长满块的 <code>h</code> 规模约减半。各临时量的生命周期不同，峰值显存要看实际分配的重叠。供下一轮使用的一份终态大小仍由 head 维度决定。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/chunk_delta_h.py">跨块状态张量</a></p>
+
+        <h3 id="chunk-size-64">为什么论文用 64，换 32 或 128 会怎样</h3>
+        <p>Kimi Linear 的 §6.3 明确以固定 \(C=64\) 估算计算量，附录分块代码也采用这个默认值。公开报告给出了 KDA 与其他算子的比较，未给出同一硬件、同一 kernel 的 32/64/128 消融。能从代码解释的是 64 的工程折中：它能以四个 16-token 子块组织块内计算和三角合并，在比 32 少一半的状态边界上处理同一条长序列，又把局部矩阵控制在 64×64。最优点随矩阵单元、片上容量、并发度和实现的融合方式改变。<a href="https://arxiv.org/html/2510.26692v1#S6.SS3">Kimi Linear §6.3</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/solve_tril.py">Ascend Triton 三角求解</a></p>
+        <p>把论文的式 (13) 除以 \(T\)，代入 \(d_h=128\)，可以单看 \(C\) 对理论工作量的影响。下表还给出一条 4,096-token 完整段的块数，以及单个形如 <code>[T, C]</code> 的 FP32 面板的体积。实际 kernel 有多种中间量与数据类型，面板一列仅用于看比例。</p>
+        <div class="kda-table" tabindex="0" aria-label="KDA Chunk Size 的计算和存储比较">
+          <table class="decision-table">
+            <caption>按论文公式估算，单头、\(T=4096,\,d_h=128\)</caption>
+            <thead><tr><th scope="col">\(C\)</th><th scope="col">块数 \(\lceil T/C\rceil\)</th><th scope="col">每 token 理论 FLOPs</th><th scope="col">一个 FP32 面板</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">32</th><td>128</td><td>111,616（相对 64 约 −12.1%）</td><td>0.5 MiB</td></tr>
+              <tr><th scope="row">64</th><td>64</td><td>126,976（基准）</td><td>1 MiB</td></tr>
+              <tr><th scope="row">128</th><td>32</td><td>163,840（相对 64 约 +29.0%）</td><td>2 MiB</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>减小到 32 后，\(3TCd_h+TC^2\) 两项都下降，较短的段也可能少浪费一些 tile。例如一个 23-token 段按块宽计算，32 只有 9 个空位，64 有 41 个。换成 33 个 token，32 的两个块和 64 的一个块都覆盖 64 个槽位，32 还多了一次块间交接。哪边更快取决于尾块实现、每块固定开销和并行度。32 可以优先在许多短而不规则的 prefill 段、或块内面板带宽受限时测。长段会多出块边界，可能增加入口状态的临时读写、索引条目和沿序列推进的次数。多个块通常由同一次算子调用中的网格处理，分析 launch 次数时应该数实际调用的 kernel。</p>
+        <p>增大到 128 会让一条长序列经过更少的块边界，值得在长而规则的输入、且 profile 显示状态交接占比较高时评估。代价是单块的局部矩阵面积由 \(64^2\) 变到 \(128^2\)，整段面板按 \(T C\) 增长，三角求解也更重。低并发时，块数减少会减少部分 kernel 的可并行工作项。单块使用更多片上资源也可能影响驻留并发。以上是从计算图和 shape 推出的性能方向，延迟取决于实际后端。<a href="https://arxiv.org/html/2510.26692v1#S6.SS3">论文式 (13)</a></p>
+        <p>更长的块还扩大了块内累计衰减的数值范围。以每步的对数保留率接近 \(-5\) 为例，直接取 16 步的累计指数约为 \(e^{-80}\)，32 步约为 \(e^{-160}\)，后者已低于 BF16 可表示的正数范围。使用区间差、局部参考点和更高精度能缓解这种情况。Moonshot 的 FlashKDA v1 选择 \(C=16\)，也给出了三角求解和矩阵指令映射方面的理由。用多种 \(C\) 得到的计算在精确算术下等价，低精度实现还需核对指数、累加和掩码。<a href="https://github.com/MoonshotAI/FlashKDA/blob/master/docs/20260420-flashkda-v1-deep-dive.md#1-chunk-size-selection">FlashKDA v1 的 Chunk Size 设计</a></p>
+
+        <h3 id="chunk-size-32-128">为什么当前补丁改 32 容易，128 要再往下做</h3>
+        <p>在基于 v0.30.0 的这份 A2/A3 实验补丁里，启动参数 <code>glm_kda_prefill_chunk_size</code> 接受 32 和 64，默认值为 64。64 走原有 <code>run_chunk_kda()</code> + AscendC，使用 <code>chunk_indices_chunk64_host</code>。32 在 <code>AscendGDNAttentionMetadataBuilder</code> 里另用 \(C=32\) 生成 <code>KDAChunk32Metadata</code>。它先在 CPU 用紧凑后的 prefill 顺序准备 <code>cu_seqlens</code>、<code>chunk_indices</code> 和 <code>chunk_offsets</code>，再传至设备。GLM 的 <code>ops/kda.py</code> 根据这份 metadata 选择 Triton。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/models/glm5next/ops/kda.py">上游 64 路径</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/gdn_attn_builder.py">上游 metadata 构造</a></p>
+        <pre><code class="language-python"># 收敛到关键数据流的伪代码，省略投影、参数与空段过滤。
+initial = gather_initial_states(pool, state_indices, has_initial_state)
+beta = sigmoid(raw_beta.float())
+if metadata.kda_chunk32 is not None:
+    out, final = chunk_kda_with_fused_gate(
+        q=l2norm(q), k=l2norm(k), v=v.clone(),
+        # 同时传 raw_gate、beta、状态和安全门参数
+        chunk_size=32, prebuilt_meta=metadata.kda_chunk32,
+    )
+else:
+    out, final = run_chunk_kda(
+        # 传 Q/K/V、raw_gate、beta、状态和 host 累积偏移
+        chunk_indices=metadata.chunk_indices_chunk64_host,
+    )
+scatter_states(pool, final, state_indices)</code></pre>
+        <p>32 需要打通配置、metadata 和算子入参，但最重的三角求解已经有对应分支。<code>solve_tril_kda()</code> 从输入面板的最后一维读取 <code>BT</code>，可以选择现成的 <code>merge_16x16_to_32x32_inverse_kernel_kda</code>。补丁将同一个 32 传给衰减前缀和、块内相似度、跨块递推和块内输出。它还显式归一化 Q/K、将 raw β 做一次 sigmoid，并复制 V，因为 Triton 路径复用 V 缓冲区写输出。两条路径最后按同一组状态槽 scatter。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/solve_tril.py">已有 16/32/64 求解分支</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/kda.py">Triton 前向算子</a></p>
+        <p>沿这条 <strong>Triton</strong> 路径做 128，先会碰到配置与前向封装的取值限制。即使 metadata 已按 128 重建，三角求解仍有独立的 16/32/64 限制。源码里的 <code>BT_LIST_AUTOTUNE</code> 也出现了 128，它用于门计算的 token tile 选择，与整条 chunk 算子的支持范围分属不同入口。在一个 128-token 的逻辑块里，设 \(M=I+L\)，按前后两半分成两个 64×64 对角块。可复用已有的 64 求解，但前半段写入对后半段的影响还在 \(M_{21}\) 中。组合完整逆时，左下块必须计算如下项。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/kda.py">门计算与 chunk 算子</a></p>
+        <div class="math-block">
+          \[
+          \begin{bmatrix}M_{11}&amp;0\\M_{21}&amp;M_{22}\end{bmatrix}^{-1}
+          =
+          \begin{bmatrix}
+          M_{11}^{-1}&amp;0\\
+          -M_{22}^{-1}M_{21}M_{11}^{-1}&amp;M_{22}^{-1}
+          \end{bmatrix}.
+          \]
+        </div>
+        <p>工程上可以加一层 64→128 合并，也可以设计多级前代求解。相似度阶段仍需生成前半到后半的相互作用。按 16-token 划分时，64 的四个对角子块之间有 6 个左下子块，128 的八个对角子块之间有 28 个。还要逐个核对面板的分配与 stride、读写端的 <code>BT</code>、块内 causal mask、尾块最后一个有效 token 的状态，以及 \(W,U\) 和输出 kernel 在 128 下的片上占用。等价地顺序跑两次 64 并传递状态也能完成这 128 个 token，但仍是两个逻辑 64 块，用它测得的是拆分方案。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/vllm_ascend/ops/triton/kda/solve_tril.py">现有三角分块合并</a></p>
+        <p>另一条路线是走已有 128 实现的后端。vLLM-Ascend 的公开 RFC 引用的完整 AscendC chunk API 接受 64 或 128，RFC 的 Kimi K3 接入范围仍固定为 64。它所引用的代码还对 \(C=64,\ D_k=D_v=128\) 有专门的快速分支。迁到 GLM 或 910B 时，要先核对目标镜像里的算子版本、设备能力、FP32 状态布局、raw gate 约定和 host 块描述，再验证实际落入的 tiling 路径。已有 128 实现时，主要工作是后端接入与验证。在上述 Triton 路径内做 128，则要补三角求解和相应的 kernel 适配。<a href="https://github.com/vllm-project/vllm-ascend/issues/16464">AscendC API 与接入范围（§6.2）</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/f50c611bbf93e4476a0d55fa965ca70dd0676d42/csrc/attention/chunk_kda_fwd/op_host/op_api/aclnn_chunk_kda_fwd.cpp#L489">AscendC 参数校验</a> · <a href="https://github.com/vllm-project/vllm-ascend/blob/f50c611bbf93e4476a0d55fa965ca70dd0676d42/csrc/attention/chunk_kda_fwd/op_host/op_api/aclnn_chunk_kda_fwd.cpp#L666">专用分支</a></p>
+
+        <h3 id="chunk-size-benchmark">怎样测出块大小带来的收益</h3>
+        <p>公开数据里有两个不同的对照。FLA 的一份 GB200 草案评测中，在同一基线版本、BF16 Q/K/V、\(B=1,T=2048,H=8,D=64\) 下，64 和 32 的单算子前向中位耗时分别是 65.49 和 72.85 微秒。另一个 Ascend 后端 RFC 在 A2 上用 \(B=1,T=8192,H_{\mathrm{local}}=8,D=128,C=64\) 的 GLM 单层形状，测得 AscendC 和上游 FLA/Triton 分别为 3.645 和 5.225 毫秒。前者展示了同一实现中块宽改变的结果，后者展示了固定块宽时后端本身的影响。两组都测单算子，目标 910B 服务还要做自己的端到端对照。<a href="https://github.com/fla-org/flash-linear-attention/pull/1585">FLA #1585 的 GB200 数据</a> · <a href="https://github.com/fla-org/flash-linear-attention/issues/1531">AscendC 后端 RFC 数据</a></p>
+        <p>先在同一 Triton 后端对比 32 与 64，固定权重、设备、长度分布、batch、token 调度预算、并行配置和精度。再拿实验 Triton 32 对比上线基线 AscendC 64，回答实际部署有没有收益。前一组能分析块宽，后一组同时包含 L2 norm、V 拷贝、metadata 搬运、融合与 launch 差异。若要测 128，也应在实现支持后做同后端对照。用同一个 \(C\) 把一条长段拆成两个内核调用，则是在测调用拆分与状态续接。</p>
+        <p>正确性可先测 31/32/33、63/64/65、127/128/129 的尾块，再测 ragged batch、空段过滤、非零入口状态、分两轮 prefill 与全量 prefill 后的下一步 decode。逐项对比输出和最终状态，再看下一步 logits。性能测量同时记录算子耗时、workspace、首 token 延迟（TTFT）以及混合负载下的输出 token 间隔（ITL）。某一路径若只验证了前向输出有限，仍需要这些对照才能判断数值一致性和端到端收益。<a href="https://github.com/vllm-project/vllm-ascend/blob/v0.30.0/tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_chunk_kda_npu.py">Ascend KDA 测试入口</a></p>
+
+        <h2 id="results">四、从 KDA 层到 Kimi Linear 模型</h2>
+        <figure class="kda-visual" aria-labelledby="kda-model-title">
+          <h3 id="kda-model-title">Kimi Linear 的四层重复单元</h3>
+          <div class="kda-layers"><span>KDA</span><span>KDA</span><span>KDA</span><span>全局 MLA</span></div>
+          <figcaption>每层的 token 混合之后还有 MoE 通道混合。前三层各自保存矩阵状态，第四层保存随上下文增长的逐 token 潜在 KV。图按原论文图 3 重绘。</figcaption>
+        </figure>
+        <p>令序列初始状态为零，按论文式 (1) 展开递推，可得到每个历史 value 的读出系数。位置 \(i\) 的写入量由 \(\beta_i\) 调节，经过后续每一步的状态转移，最终投影到 \(q_t\)。</p>
+        <div class="math-block">
+          \[
+          o_t=\sum_{i=1}^t
+          \underbrace{\bigl(\beta_i q_t^\top A_t A_{t-1}\cdots A_{i+1}k_i\bigr)}_{\text{位置 }i\text{ 的读出系数}}
+          v_i.
+          \]
+        </div>
+        <p>这个系数受中间 token 的内容和顺序影响，可以为负，各位置的系数之和也不必为 1。单看保留门，当一个通道在连续 \(r\) 步的保留率恒为 \(\alpha\) 时，经过 \(r\) 步就只剩 \(\alpha^r\)。真实的转移还包含秩一修正，记忆能否读回也受到后来写入的影响。原论文将这种输入依赖的状态转移视为一种位置建模方式，全局 MLA 层采用 NoPE，并保留逐位置访问能力。整个混合模型的 KV 仍随 \(T\) 增长，长 prefill 也仍包含全局注意力随 \(T^2\) 增长的运算。<a href="https://arxiv.org/html/2510.26692v1#S4">Kimi Linear §4</a> · <a href="https://arxiv.org/html/2510.26692v1#S6.SS1">§6.1</a></p>
+        <p>选择 3:1 来自 16 层、16 头的等 FLOPs 消融。论文表 1 的验证困惑度中，全 MLA 为 5.77，KDA 与 MLA 的比例为 1:1、3:1、7:1、15:1 时分别为 5.66、5.65、5.70、5.82。更大的 48B 总参数、3B 激活参数的模型实验使用这个 3:1 配比，与全 MLA 和混合 GDN-H 做对照。论文另有一组小规模合成任务对不同记忆模块做比较，KDA 在多查询关联回忆等任务上表现强于 GDN。<a href="https://arxiv.org/html/2510.26692v1#S5.SS1">Kimi Linear §5.1</a> · <a href="https://arxiv.org/html/2510.26692v1#S5.SS2">表 1</a></p>
+
+        <div class="kda-table" tabindex="0" aria-label="Kimi Linear 原论文实证对照">
+          <table class="decision-table">
+            <caption>原论文测试中 Kimi Linear 对全 MLA 的差异</caption>
+            <thead><tr><th scope="col">指标与条件</th><th scope="col">Kimi Linear</th><th scope="col">全 MLA</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">128K RULER，训练 1.4T tokens</th><td>84.3</td><td>81.3</td></tr>
+              <tr><th scope="row">128K LongBench V2，训练 1.4T tokens</th><td>35.0</td><td>36.1</td></tr>
+              <tr><th scope="row">长上下文表 5 平均，训练 1.4T tokens</th><td>54.5</td><td>52.2</td></tr>
+              <tr><th scope="row">1M 上下文单请求，图 7</th><td>Prefill 约 2.9×，decode 约 2.3×</td><td>速度基准</td></tr>
+              <tr><th scope="row">1M 上下文，图 1(b) 与 §6.3 的大 batch 估算</th><td>1.84 ms/token</td><td>11.48 ms/token</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>论文报告混合模型的 KV cache 最多减少约 75%。图 1(b) 的约 6.3× 来自显存节省允许更大的 batch，§6.3 将这组数字描述为理论上限场景。对已有部署估算收益时，应采用与其 batch 和缓存预算匹配的数字。128K 的 RULER 和 LongBench V2 则表明，准确率收益随任务变化。上述质量数据测的是完整混合模型。<a href="https://arxiv.org/html/2510.26692v1#S5.SS5.SSS1">Kimi Linear 表 5</a> · <a href="https://arxiv.org/html/2510.26692v1#S5.SS6">图 7</a> · <a href="https://arxiv.org/html/2510.26692v1#S6.SS3">§6.3</a></p>
+
+        <h2 id="history">五、注意力机制的演变</h2>
+        <p>2014 年 Bahdanau attention 让翻译解码器动态对齐源句各位置。2017 年 Transformer 将多头自注意力作为序列建模的核心，建立了让 token 直接彼此交互的基线。随着上下文和并发扩大，后续工作分别改变每个位置存多少、每次查多少、历史怎样汇总，以及计算如何在硬件上执行。<a href="https://arxiv.org/abs/1409.0473">Bahdanau 等</a> · <a href="https://arxiv.org/abs/1706.03762">Vaswani 等</a></p>
+        <figure class="kda-visual" aria-labelledby="kda-history-title">
+          <h3 id="kda-history-title">2019–2026 年的四条演进路线</h3>
+          <div class="kda-lane"><strong>逐 token KV</strong><span>2019 MQA 共享 K/V → 2023 GQA 分组共享 → 2024 MLA 以低维 latent 保存逐位置历史</span></div>
+          <div class="kda-lane"><strong>更少的连接</strong><span>2019 Sparse Transformer → 2020 Longformer / BigBird → 2025 NSA / DSA → 2026 压缩与检索联合设计</span></div>
+          <div class="kda-lane"><strong>固定状态</strong><span>2020 核化线性注意力 → 2021 delta 写入 → 2024 并行 DeltaNet / Gated DeltaNet → 2025 KDA → 2026 更大规模的混合模型</span></div>
+          <div class="kda-lane"><strong>精确计算的 kernel</strong><span>2022 FlashAttention 的分块与在线 softmax → 2024 FA3 的异步流水与低精度路径 → 2026 FA4 针对 Blackwell 的流水优化</span></div>
+          <figcaption>箭头表示时间与设计问题的延续。MLA 与 GQA 同属逐位置状态压缩路线，二者的参数化各自独立。</figcaption>
+        </figure>
+        <p>共享与压缩这条路线降低每个 token 的存储和解码带宽。稀疏路线限制 query 访问的历史，固定窗口规则简单，动态 top-k 可以从远处选内容，选择本身也有扫描、排序和访存开销。FlashAttention 用分块和在线归一化减少高带宽显存往返，标准路径仍计算设定掩码内的精确 softmax。实际系统可以把这些选择叠加。<a href="https://arxiv.org/abs/1911.02150">MQA</a> · <a href="https://arxiv.org/abs/2305.13245">GQA</a> · <a href="https://arxiv.org/abs/2405.04434">MLA</a> · <a href="https://arxiv.org/abs/2502.11089">NSA</a> · <a href="https://arxiv.org/abs/2512.02556">DSA</a> · <a href="https://arxiv.org/abs/2205.14135">FlashAttention</a></p>
+        <p>固定状态这条路线里，差异主要在如何写和如何忘。原始线性注意力加总外积，DeltaNet 改成误差修正，Gated DeltaNet 加入按 head 的数据依赖衰减，KDA 把衰减细化到通道。同期 RetNet、GLA 与 Mamba-2 从不同的门控或状态空间模型出发，发展了递推与并行计算的不同表达。KDA 的通道粒度门控和 delta 写入结合，并与专用分块 kernel 一起设计。<a href="https://arxiv.org/abs/2406.06484">DeltaNet</a> · <a href="https://arxiv.org/abs/2412.06464">Gated DeltaNet</a> · <a href="https://arxiv.org/abs/2307.08621">RetNet</a> · <a href="https://arxiv.org/abs/2312.06635">GLA</a> · <a href="https://arxiv.org/abs/2405.21060">Mamba-2</a></p>
+
+        <h2 id="choices">六、当下哪些方案值得选</h2>
+        <p>截至 2026 年 12 月 2 日，如果是现成 checkpoint，先根据其注意力结构选择设备上支持的 kernel，实际收益由输入长度、输出长度和并发决定。若能从头设计或训练模型，我会按负载选择下面几类结构。</p>
+        <div class="kda-table" tabindex="0" aria-label="按负载选择注意力方案">
+          <table class="decision-table">
+            <caption>我的选择依据</caption>
+            <thead><tr><th scope="col">负载</th><th scope="col">优先看</th><th scope="col">需要观察的代价</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">通用聊天、代码，短到中等上下文</th><td>全局 GQA 搭配成熟的 FlashAttention 类 kernel。GQA 减少 KV head，保留各 query head 的逐位置访问。</td><td>KV 仍随长度增长。用实际 batch 比较 TTFT、TPOT 和吞吐。</td></tr>
+              <tr><th scope="row">逐位置全局访问，同时压低 KV 带宽</th><td>MLA 或 Gated MLA，尤其是原生使用潜在 KV 表示的 checkpoint。</td><td>全局 prefill 的配对数仍随长度平方增长。收益依赖 latent KV kernel 与并行配置。</td></tr>
+              <tr><th scope="row">交互主体在局部，近期 token 最重要</th><td>Sliding Window Attention（SWA），需要远距访问时配合周期性全局或稀疏层。</td><td>固定窗口下该层的可访问历史有上限。用跨窗检索和多跳任务评估。</td></tr>
+              <tr><th scope="row">超长文档、代码库，要回找具体证据</th><td>DSA、QSA、CSA/CSA2 等内容选择机制，保留定向查找远端位置或压缩块的路径。</td><td>测召回随长度和证据位置的变化，也把 indexer、gather 和被选 KV 的读取计入延迟。</td></tr>
+              <tr><th scope="row">长时间 agent 轨迹、长输出、高并发</th><td>KDA / GDN + 全局或稀疏层。让许多层的状态随解码长度保持固定，仍保留检索层。</td><td>混合架构同时管理递推状态与 KV。检查 prefix 命中、大 batch、远端精确检索和全局层成本。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>公开模型已经出现几种具体组合。Kimi K3 的公开模型卡列出 69 层 KDA 和 24 层 Gated MLA，Kimi K3.1 Pro 把后者换成 24 层 Gated DSA。Qwen4-Max 官方报告以三层 Gated DeltaNet 配一层按微块选择的 Qwen Sparse Attention。DeepSeek-V4 用 CSA、HCA 和局部注意力组织长上下文，V4.1-Flash 的模型卡进一步介绍了 CSA2 的跨层 KV 与索引复用。不同模型的端到端测评同时受到训练数据、规模和系统实现影响，比较单一机制时以同设置的消融为准。<a href="https://arxiv.org/abs/2607.24653">Kimi K3 技术报告</a> · <a href="https://huggingface.co/moonshotai/Kimi-K3.1-Pro">K3.1 Pro 模型卡</a> · <a href="https://qwen.ai/blog?id=qwen4-max">Qwen4-Max 发布报告</a> · <a href="https://arxiv.org/abs/2606.19348">DeepSeek-V4 技术报告</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash">V4.1-Flash 模型卡</a></p>
+        <p>以代码助手为例，常见的短请求可以用 GQA 和高效 kernel 作为对照。若请求主要是冷启动载入整仓并引用特定文件，优先测冷缓存首 token 延迟（TTFT）和远端检索准确率。若业务是连续上百轮的工具交互，已有大段公共前缀且输出长，优先测每个输出 token 的平均时间（TPOT）、可容纳的并发数和命中后的状态恢复成本。以 Kimi K3 的 vLLM 实现为例，前缀复用还涉及递推状态快照和保留策略，因此服务的状态预算还要加上为复用而持有的快照。<a href="https://vllm.ai/blog/2026-07-27-k3">vLLM Kimi K3 推理实现</a></p>
+        <section class="references-section" aria-label="延伸阅读">
+          <h2>原始资料与延伸阅读</h2>
+          <ul class="reference-list">
+            <li>式 (1)–(9)、表 1、表 5 和图 7。<a href="https://arxiv.org/html/2510.26692v1">Kimi Linear 技术报告</a></li>
+            <li><a href="https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct">Kimi Linear 48B-A3B 模型卡</a> · <a href="https://github.com/fla-org/flash-linear-attention/tree/main/fla/ops/kda">FLA KDA kernel</a></li>
+            <li><a href="https://arxiv.org/abs/1904.10509">Sparse Transformer</a> · <a href="https://arxiv.org/abs/2004.05150">Longformer</a> · <a href="https://arxiv.org/abs/2007.14062">BigBird</a></li>
+            <li><a href="https://arxiv.org/abs/2407.08608">FlashAttention-3</a> · <a href="https://arxiv.org/abs/2603.05451">FlashAttention-4</a></li>
+            <li><a href="./attention-mechanism-evolution-mha-mqa-gqa-mla.html">站内文章｜从 MHA 到 MQA、GQA 与 MLA</a></li>
+            <li><a href="../inference/flash-attention-deep-dive.html">站内文章｜FlashAttention 深度剖析</a></li>
+          </ul>
+        </section>
+      </section>
+      <section class="comments-section" id="comments" aria-label="评论">
+        <div class="comments-header"><h2>Discussion</h2></div>
+        <div id="utterances-container" class="utterances-container"></div>
+        <noscript>请启用 JavaScript 后查看评论区。</noscript>
+      </section>
+    </article>
+  </main>
+
+  <script>
+    (() => {
+      const alpha1 = document.getElementById("kda-alpha-1");
+      const alpha2 = document.getElementById("kda-alpha-2");
+      const beta = document.getElementById("kda-beta");
+      const format = value => (Math.abs(value) < .005 ? 0 : value).toFixed(2);
+      const pair = (first, second) => "(" + format(first) + ", " + format(second) + ")";
+
+      function update() {
+        const first = 8 * alpha1.valueAsNumber;
+        const second = 4 * alpha2.valueAsNumber;
+        const prediction = .6 * first + .8 * second;
+        const error = 6 - prediction;
+        const step = beta.valueAsNumber * error;
+        const writeFirst = .6 * step;
+        const writeSecond = .8 * step;
+        document.getElementById("kda-alpha-1-value").value = format(alpha1.valueAsNumber);
+        document.getElementById("kda-alpha-2-value").value = format(alpha2.valueAsNumber);
+        document.getElementById("kda-beta-value").value = format(beta.valueAsNumber);
+        document.getElementById("kda-decayed").textContent = pair(first, second);
+        document.getElementById("kda-predicted").textContent = format(prediction);
+        document.getElementById("kda-error").textContent = format(error);
+        document.getElementById("kda-write").textContent = pair(writeFirst, writeSecond);
+        document.getElementById("kda-updated").textContent = pair(first + writeFirst, second + writeSecond);
+        document.getElementById("kda-output").textContent = format(second + writeSecond);
+      }
+
+      function preset(first, second) {
+        alpha1.value = first;
+        alpha2.value = second;
+        beta.value = .5;
+        update();
+      }
+
+      [alpha1, alpha2, beta].forEach(input => input.addEventListener("input", update));
+      document.getElementById("kda-default").addEventListener("click", () => preset(.25, .75));
+      document.getElementById("kda-scalar").addEventListener("click", () => preset(.5, .5));
+      update();
+    })();
+  </script>
+  <script src="../../app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</body>
+</html>

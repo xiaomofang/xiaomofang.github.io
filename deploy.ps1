@@ -19,10 +19,12 @@ if ($LASTEXITCODE -ne 0) {
 
 Set-Location $PSScriptRoot
 
-if (Get-Command node -ErrorAction SilentlyContinue) {
-    node .\tools\sync-post-stats.js
-} else {
-    Write-Host "Node.js not found; skip homepage stats sync" -ForegroundColor Yellow
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw "Node.js is required to sync homepage cards and the article archive."
+}
+node .\tools\sync-post-stats.js
+if ($LASTEXITCODE -ne 0) {
+    throw "Homepage card sync failed. Fix the reported article metadata and retry."
 }
 
 if (-not (Test-Path ".git")) {

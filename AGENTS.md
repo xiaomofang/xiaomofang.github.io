@@ -5,8 +5,8 @@ https://xiaomofang.github.io （仓库 `xiaomofang/xiaomofang.github.io`）。
 
 ## 仓库结构
 
-- `index.html` — 首页：文章卡片（硬编码标题、摘要、分类、关键词、日期、分钟、字数）
-- `app.js` — 首页筛选/搜索 + 文章页运行时统计字数与阅读时间
+- `index.html` — 首页文章卡片。发布脚本从文章页补齐缺少的卡片，可手工定制已存在的卡片。
+- `app.js` — 首页筛选、搜索、按卡片日期生成文章归档，以及文章页字数与阅读时间。
 - `styles.css` — 全站样式（夜间为主，CSS 变量驱动的双主题）
 - `posts/{basic,hardware-kernels,inference,reinforcement-learning,training}/xxx.html` — 文章
 - `deploy.ps1` — 一键提交并推送（`git add .` + commit + push main）
@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File .\deploy.ps1 "commit message"
 
 1. 按上述结构写 `posts/<category>/<slug>.html`
 2. 用 app.js 相同算法核算字数（SVG 文字计入、公式/代码不计）
-3. `index.html` 新增卡片：`data-category` / `data-keywords`（对应 app.js 的 `KEYWORD_LABELS`）/ `data-date` / `data-title` + 摘要 + 统计行
+3. 每次新增博客后运行 `node tools/sync-post-stats.js`，同步首页卡片和统计。卡片的 `data-date` 与文章页发布日期一致，打开首页即可看到月份归档。
 4. 检查关键词 chip 链接与 `index.html` 的 keyword 按钮一一对应
    - 关键词可以按文章主题新增，不限于现有列表；新增时同步 `app.js` 的 `KEYWORD_LABELS`、首页筛选按钮，以及对应文章和卡片的标签。
-5. 运行 deploy.ps1 推送
+5. 核对文章归档里的月份、标题与链接。`deploy.ps1` 在推送前也会运行同步脚本。
