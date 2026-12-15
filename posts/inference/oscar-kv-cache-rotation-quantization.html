@@ -88,6 +88,64 @@
 .oscar-lab-stats .is-bad {
   color: var(--hue-orange);
 }
+.rot-lab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-soft);
+}
+.rot-lab-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rot-lab-slider-wrap input[type="range"] {
+  accent-color: var(--hue-blue);
+  width: 150px;
+  cursor: pointer;
+}
+.rot-lab-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) 1fr;
+  gap: 20px;
+  margin-top: 16px;
+  align-items: start;
+}
+@media (max-width: 680px) {
+  .rot-lab-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.rot-lab-canvas {
+  width: 100%;
+  max-width: 310px;
+  display: block;
+  margin: 0 auto;
+}
+.rot-lab-metrics {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--text-soft);
+}
+.rot-lab-metrics strong {
+  color: var(--text);
+}
+.rot-lab-curve-title {
+  margin: 12px 0 6px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--text-soft);
+}
+.rot-lab-curve {
+  width: 100%;
+  max-width: 280px;
+  display: block;
+}
 </style>
 </head>
 <body class="transformer-post quant-post">
@@ -124,6 +182,37 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
 <li><strong>把坐标轴旋转 45° 后再量化</strong>：用正交矩阵乘以 \(x\)，新坐标变成 \((5.94,\ -5.37)\)。向量的长度 \(\sqrt{8^2+0.4^2} \approx 8.01\) 一分没变，但两个维度“拉齐”了！最大绝对值降到 \(5.94\)，步长缩小为 \(s = 5.94 / 7 \approx 0.849\)。整数码字为 \((7,\ -6)\)，转回原坐标系得到 \((7.85,\ 0.60)\)，误差降到 \(\approx 0.25\)，两个维度都保留了有效精度。</li>
 </ul>
 <p>就像给一个 2 米高的巨人和 127 个小孩拍合照：镜头为了装下巨人被迫拉远，小孩就糊成了几个像素。如果能在拍照前把所有人的身高“能量均分”，同一把 15 格尺子的刻度利用率就能瞬间拉满。</p>
+
+<div class="oscar-lab" data-reading-ui>
+  <div class="rot-lab-controls">
+    <label class="rot-lab-slider-wrap">
+      <span>坐标轴旋转 θ</span>
+      <input id="rot-ang" type="range" min="0" max="90" step="1" value="0" />
+      <strong id="rot-ang-val" style="min-width:34px;color:var(--text);font-family:ui-monospace,monospace;">0°</strong>
+    </label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <span>测试向量：</span>
+      <button type="button" class="oscar-lab-btn rot-vec-btn" data-vec="8,0.4" aria-pressed="true">(8, 0.4) 有尖峰</button>
+      <button type="button" class="oscar-lab-btn rot-vec-btn" data-vec="5,4.6" aria-pressed="false">(5, 4.6) 较均匀</button>
+    </div>
+  </div>
+  <div class="rot-lab-grid">
+    <svg id="rot-svg" class="rot-lab-canvas" viewBox="0 0 300 300" role="img" aria-label="二维旋转与 INT4 量化格点变化示意图"></svg>
+    <div>
+      <div class="rot-lab-metrics">
+        <div>灰点 = INT4 可表示的全部格点（每轴 15 档）</div>
+        <div>旋转后坐标：<strong id="rot-ab"></strong></div>
+        <div>动态步长 s = max|·|/7 = <strong id="rot-s"></strong></div>
+        <div>量化码字：<strong id="rot-q"></strong></div>
+        <div>反量化还原：<strong id="rot-r"></strong></div>
+        <div>还原误差 ‖x − x̂‖₂ = <strong id="rot-err" style="color:var(--hue-orange);"></strong></div>
+      </div>
+      <div class="rot-lab-curve-title">误差随旋转角 θ 变化曲线（0° → 90°）</div>
+      <svg id="rot-curve" class="rot-lab-curve" viewBox="0 0 260 82" role="img" aria-label="量化误差随旋转角度变化曲线"></svg>
+      <p class="oscar-lab-desc" style="margin-bottom:0;">切换两个向量并拖动滑块可以看到：<code>(8, 0.4)</code> 在 45° 附近误差最小，而 <code>(5, 4.6)</code> 在 0° 误差更小、45° 反而变大——所以多维下的旋转矩阵 \(R\) 必须按该层数据的统计分布离线算出，不能拍脑袋固定。</p>
+    </div>
+  </div>
+</div>
 </section>
 
 <section class="tf-chapter" id="section-2"><h2>2 交互实验：三步把 16 维尖峰向量摊平</h2>
@@ -420,6 +509,83 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
     allBtns[i].addEventListener('click',function(){ cur=Number(this.dataset.stage); render(); });
   }
   render();
+})();
+</script>
+<script>
+(function(){
+  var V=[8,0.4];
+  var C=150, K=150/9.5;
+  function P(x,y){ return [C+x*K, C-y*K]; }
+  function quant(v,th){
+    var c=Math.cos(th), s=Math.sin(th);
+    var a=v[0]*c+v[1]*s, b=-v[0]*s+v[1]*c;
+    var st=Math.max(Math.abs(a),Math.abs(b))/7||1e-9;
+    var qa=Math.round(a/st), qb=Math.round(b/st);
+    var ra=qa*st, rb=qb*st;
+    var x=ra*c-rb*s, y=ra*s+rb*c;
+    return {a:a,b:b,st:st,qa:qa,qb:qb,x:x,y:y,c:c,s:s,err:Math.hypot(v[0]-x,v[1]-y)};
+  }
+  function fmt(n){ return n.toFixed(2); }
+  function drawRot(){
+    var angEl=document.getElementById('rot-ang');
+    var deg=Number(angEl.value), th=deg*Math.PI/180;
+    document.getElementById('rot-ang-val').textContent=deg+'°';
+    var R=quant(V,th);
+    var h='';
+    [[R.c,R.s],[-R.s,R.c]].forEach(function(u,idx){
+      var p1=P(-9.5*u[0],-9.5*u[1]), p2=P(9.5*u[0],9.5*u[1]);
+      var col=idx===0 ? 'var(--hue-blue)' : 'var(--hue-purple)';
+      h+='<line x1="'+p1[0]+'" y1="'+p1[1]+'" x2="'+p2[0]+'" y2="'+p2[1]+'" style="stroke:'+col+';stroke-width:1.2;opacity:0.75"/>';
+    });
+    for(var i=-7;i<=7;i++){
+      for(var j=-7;j<=7;j++){
+        var gx=(i*R.c-j*R.s)*R.st, gy=(i*R.s+j*R.c)*R.st;
+        if(Math.abs(gx)>9.5||Math.abs(gy)>9.5) continue;
+        var gp=P(gx,gy);
+        h+='<circle cx="'+gp[0]+'" cy="'+gp[1]+'" r="1.4" style="fill:var(--text-faint);opacity:0.55"/>';
+      }
+    }
+    var o=P(0,0), pv=P(V[0],V[1]), pr=P(R.x,R.y);
+    h+='<line x1="'+o[0]+'" y1="'+o[1]+'" x2="'+pv[0]+'" y2="'+pv[1]+'" style="stroke:var(--text);stroke-width:2.2"/>';
+    h+='<circle cx="'+pv[0]+'" cy="'+pv[1]+'" r="4.2" style="fill:var(--text)"/>';
+    h+='<line x1="'+pv[0]+'" y1="'+pv[1]+'" x2="'+pr[0]+'" y2="'+pr[1]+'" style="stroke:var(--hue-orange);stroke-width:2.5"/>';
+    h+='<circle cx="'+pr[0]+'" cy="'+pr[1]+'" r="4.5" style="fill:none;stroke:var(--hue-orange);stroke-width:2"/>';
+    h+='<text x="8" y="18" style="fill:var(--text-soft);font-size:12px">实心点 = 原向量   橙圈 = 量化后</text>';
+    document.getElementById('rot-svg').innerHTML=h;
+    document.getElementById('rot-ab').textContent='('+fmt(R.a)+', '+fmt(R.b)+')';
+    document.getElementById('rot-s').textContent=fmt(R.st);
+    document.getElementById('rot-q').textContent='('+R.qa+', '+R.qb+')';
+    document.getElementById('rot-r').textContent='('+fmt(R.x)+', '+fmt(R.y)+')';
+    document.getElementById('rot-err').textContent=fmt(R.err);
+
+    var pts=[], mx=0;
+    for(var d=0;d<=90;d++){
+      var e=quant(V,d*Math.PI/180).err;
+      pts.push(e);
+      if(e>mx) mx=e;
+    }
+    mx=mx||1;
+    var path=pts.map(function(e,d){ return (d?'L':'M')+(8+d*242/90)+','+(70-e/mx*58); }).join('');
+    var cv='<path d="'+path+'" style="fill:none;stroke:var(--hue-blue);stroke-width:1.8"/>';
+    cv+='<line x1="8" y1="70" x2="250" y2="70" style="stroke:var(--border);stroke-width:1"/>';
+    cv+='<circle cx="'+(8+deg*242/90)+'" cy="'+(70-R.err/mx*58)+'" r="4" style="fill:var(--hue-orange)"/>';
+    cv+='<text x="8" y="81" style="fill:var(--text-faint);font-size:11px;font-family:ui-monospace,monospace">0°</text>';
+    cv+='<text x="122" y="81" style="fill:var(--text-faint);font-size:11px;font-family:ui-monospace,monospace">45°</text>';
+    cv+='<text x="236" y="81" style="fill:var(--text-faint);font-size:11px;font-family:ui-monospace,monospace">90°</text>';
+    document.getElementById('rot-curve').innerHTML=cv;
+  }
+  document.getElementById('rot-ang').addEventListener('input', drawRot);
+  var vBtns=document.querySelectorAll('.rot-vec-btn');
+  for(var i=0;i<vBtns.length;i++){
+    vBtns[i].addEventListener('click',function(){
+      V=this.dataset.vec.split(',').map(Number);
+      for(var j=0;j<vBtns.length;j++){
+        vBtns[j].setAttribute('aria-pressed', vBtns[j]===this ? 'true' : 'false');
+      }
+      drawRot();
+    });
+  }
+  drawRot();
 })();
 </script>
 <script src="../../app.js?v=50"></script>
