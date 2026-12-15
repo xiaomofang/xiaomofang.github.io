@@ -120,6 +120,15 @@
       </aside>
     <section id="blog" class="section">
       <div class="post-list" id="post-list">
+        <article class="post-card" data-category="inference" data-keywords="quantization attention vllm-ascend inference-systems" data-date="2026-12-15" data-title="OSCAR 原理拆解：为什么先旋转再量化，能保住 INT4 KV Cache 的精度">
+          <a href="posts/inference/oscar-kv-cache-rotation-quantization.html" class="post-card-link">
+            <div class="post-meta-row"><span class="post-tag">Inference · 模型量化</span></div>
+            <h3 class="post-title">OSCAR 原理拆解：为什么先旋转再量化，能保住 INT4 KV Cache 的精度</h3>
+            <p class="post-excerpt">从 15 格尺子的离群值困境出发，图解 OSCAR 的离线协方差旋转、重排与分块 Hadamard 变换，以及 Q/K/V 矩阵吸收方向和 vLLM-Ascend 工程落地。</p>
+            <p class="post-card-stats">2026年12月15日 · 9 分钟 · 2575 字 · MOFANG</p>
+          </a>
+          <div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="quantization" type="button">模型量化</button><button class="post-keyword-chip" data-keyword="attention" type="button">Attention 加速</button><button class="post-keyword-chip" data-keyword="vllm-ascend" type="button">vLLM × Ascend</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button></div>
+        </article>
         <article class="post-card" data-category="basic" data-keywords="attention hardware" data-date="2026-12-02" data-title="Kimi Delta Attention 深度解析">
           <a href="posts/basic/kimi-delta-attention-deep-dive.html" class="post-card-link">
             <div class="post-meta-row"><span class="post-tag">Basic Knowledge</span></div>
@@ -335,7 +344,7 @@
             <div class="post-meta-row"><span class="post-tag">Basic Knowledge</span></div>
             <h3 class="post-title">RoPE 旋转位置编码：从二维旋转到相对位置与长上下文</h3>
             <p class="post-excerpt">从二维旋转到多频率与长上下文，补齐复数、f/g 相对位置恒等式及 Abel 变换的逐步推导，区分严格证明、衰减上界与模型泛化，连接 PyTorch 实现和 KV cache。</p>
-            <p class="post-card-stats">2026年9月18日 · 50 分钟 · 7027 字 · MOFANG</p>
+            <p class="post-card-stats">2026年9月18日 · 50 分钟 · 7016 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords">
             <button class="post-keyword-chip" data-keyword="rope" type="button">RoPE · 位置编码</button>
@@ -388,7 +397,7 @@
             <p class="post-excerpt">
               从信息量与多项似然手算 CE，再展开恰当评分、logits 凸性、Fenchel–Young 与信息几何直觉，最后接到硬/软标签与 EAGLE。
             </p>
-            <p class="post-card-stats">2026年8月11日 · 40 分钟 · 4938 字 · MOFANG</p>
+            <p class="post-card-stats">2026年8月11日 · 40 分钟 · 4917 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords">
             <button class="post-keyword-chip" data-keyword="training" type="button">训练</button>
@@ -404,7 +413,7 @@
             <p class="post-excerpt">
               不背 API 清单，从 Tensor 的形状、设备与 dtype 出发，串起 Autograd、nn.Module、训练循环、混合精度，以及 Transformer 推理中的 attention 与生成。
             </p>
-            <p class="post-card-stats">2026年9月7日 · 22 分钟 · 1548 字 · MOFANG</p>
+            <p class="post-card-stats">2026年9月7日 · 22 分钟 · 1544 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords">
             <button class="post-keyword-chip" data-keyword="pytorch" type="button">PyTorch</button>
@@ -456,7 +465,7 @@
             <p class="post-excerpt">
               沿着自回归支线（Draft Model → EAGLE）与并行支线（Medusa/MTP → DFlash）两条脉络，讲清投机解码为什么这样演化，DSpark 又如何把两条支线汇合；最后补上训练数据在线产出、hidden state 伪装成 KV 复用 PD 分离基础设施的工程闭环。
             </p>
-            <p class="post-card-stats">2026年7月29日 · 28 分钟 · 8293 字 · MOFANG</p>
+            <p class="post-card-stats">2026年7月29日 · 28 分钟 · 8253 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords">
             <button class="post-keyword-chip" data-keyword="speculative" type="button">投机推理</button>
@@ -502,7 +511,7 @@
              <div class="post-meta-row"><span class="post-tag">Basic Knowledge</span></div>
              <h3 class="post-title">注意力机制如何演变：从 MHA 到 MQA、GQA 与 MLA</h3>
              <p class="post-excerpt">从 MHA 的独立 K/V，到 MQA 全共享、GQA 分组共享，再到 MLA 的 latent KV 压缩：用原论文解释 KV cache、表达能力与推理带宽的结构性权衡。</p>
-             <p class="post-card-stats">2026年9月5日 · 24 分钟 · 2848 字 · MOFANG</p>
+             <p class="post-card-stats">2026年9月5日 · 24 分钟 · 2825 字 · MOFANG</p>
            </a>
            <div class="post-card-keywords">
              <button class="post-keyword-chip" data-keyword="attention" type="button">Attention 加速</button>
