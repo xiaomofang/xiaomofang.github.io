@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="night" class="engine-reader">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <script>(function(){try{var s=localStorage.getItem("yichuan-theme");document.documentElement.setAttribute("data-theme",s||(matchMedia("(prefers-color-scheme: dark)").matches?"night":"day"));}catch(e){}})();</script>
+  <link rel="stylesheet" href="../../styles.css?v=70">
+  <link rel="stylesheet" href="../../assets/vllm-ascend/reader.css?v=4">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <title>从 103.89 秒到 42.98 秒：在昇腾 A3 上拆解 LingBot-Video 双芯推理 · MOFANG</title>
+  <meta name="description" content="两版都用一张昇腾 A3、两颗芯片、8 步去噪。把专家权重分给两颗芯片，再把注意力从按行切换到按头计算，时间省在了哪里？">
+  <link rel="canonical" href="https://xiaomofang.github.io/posts/inference/lingbot-video-ascend-a3.html">
+</head>
+<body class="engine-post">
+  <header class="site-header">
+<div class="header-inner">
+<a class="logo" href="../../index.html">
+<span class="logo-dot">
+</span>
+<span class="logo-text">MOFANG</span>
+</a>
+<div class="header-actions">
+<nav class="site-nav">
+<a href="vllm-ascend-00-series.html">专栏目录</a>
+<a href="../../index.html">首页</a>
+</nav>
+<button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换日夜主题"><span class="icon-sun">☀️</span><span class="icon-moon">🌙</span></button>
+</div>
+</div>
+</header>
+  <main class="site-main">
+<div class="ve-layout">
+    <aside class="ve-rail ve-reader-rail">
+      <nav class="ve-series-nav" aria-label="专栏导航">
+        <a href="vllm-ascend-00-series.html">推理引擎解剖室 · 专栏目录</a>
+      </nav>
+      <details class="ve-toc" data-ve-toc open>
+        <summary>文章目录<span class="ve-current-section" data-ve-current aria-hidden="true">文章开头</span></summary>
+        <nav class="ve-chapter-nav" aria-label="文章章节">
+          <ol>
+            <li><a href="#timeline">两行日志里的 71 秒</a></li>
+            <li><a href="#experts">专家权重从 54 GiB 到 27 GiB</a></li>
+            <li><a href="#attention">注意力的通信与计算</a></li>
+            <li><a href="#padding">奇数行的补位实验</a></li>
+            <li><a href="#dmd">从 DMD 采样到 MP4</a></li>
+            <li><a href="#measurements">实测数据与复测方案</a></li>
+            <li><a href="#resources">实验下载与参考资料</a></li>
+          </ol>
+        </nav>
+      </details>
+    </aside>
+    <article class="post-page">
+      <header class="post-page-header">
+        <p class="post-page-category">Inference · 昇腾推理实践</p>
+        <h1 class="post-page-title">从 103.89 秒到 42.98 秒：在昇腾 A3 上拆解 LingBot-Video 双芯推理</h1>
+        <p class="post-lead">两版都用一张昇腾 A3、两颗芯片、8 步去噪。把专家权重分给两颗芯片，再把注意力从按行切换到按头计算，时间省在了哪里？ 我拿两份请求日志，对照 <a href="https://gitcode.com/weixin_47449709/LingBot-Video-Ascend-A3/tree/a78436682b26ea8e0d5e58913fe35f7bdfcba687/LingBot-Video">W16 的双芯实现</a>，从一条视频的生成过程找答案。</p>
+        <div class="post-page-keywords">
+          <a class="post-keyword-chip" href="../../index.html?keyword=vllm-ascend">vLLM × Ascend</a>
+          <a class="post-keyword-chip" href="../../index.html?keyword=parallelism">并行与通信</a>
+          <a class="post-keyword-chip" href="../../index.html?keyword=attention">Attention 加速</a>
+        </div>
+        <p class="post-page-meta" data-date="2026-12-16" data-author="MOFANG" data-minutes=""></p>
+      </header>
+      <section class="post-page-content">
+<p>比赛最后，我们没拿到有效成绩。</p>
+<p>我把两份记录放在了一起。一份是本地的请求日志，15 个请求都收到了完整的 MP4。另一份是平台的失败日志。服务启动成功，健康检查通过，模型名也对，可评测器在监听端口的进程链里没找到它认可的 vLLM-Omni 启动命令。那一轮连性能测试都没开始。</p>
+<p>本来想写一篇参赛总结。翻完日志，我又想起调试时的一个问题。</p>
+<blockquote>
+<p>两颗芯片的 AI Core 利用率都到过 100% 了，为什么生成一条 5 秒左右的视频，还要等将近两分钟？</p>
+</blockquote>
+<p>后来我们把单条视频的平均耗时从 <strong>103.89 秒降到了 42.98 秒</strong>。两版都用了两个逻辑设备，都做了序列并行，也都跑满 8 个去噪步骤。最让我意外的是，算完其中一层注意力的通信量，两版连理论发送字节数都一样。</p>
+<h2 id="timeline">两行日志，把排查范围缩到去噪循环</h2>
+<p>第一版跑通后，我们做了序列并行（SP2）：每颗芯片分到一半 token，一起算同一条视频。看 <code>npu-smi</code> 时，两个进程都在，两个芯片的利用率也同时到过 100%。可这个瞬时值回答不了下面这个问题。<strong>在一次完整请求里，有多长时间花在反复执行的那段代码上？</strong></p>
+<p>当时没开算子级 profiling，倒是留了一个用来检查并行是否正确的打印。每次去噪跑过 48 层 Transformer，聚合完预测输出，两个进程都会打印各自负责的行号。我只看第一个进程（rank 0），避免把同一步数两次。</p>
+<p>下面是第一道样例第 3 次请求里的两行，省略了中间六行和无关字段。</p>
+<pre><code class="language-text">01:19:22.362051  rank=0  rows=[0,24607)/49213  layers=48
+01:20:33.626383  rank=0  rows=[0,24607)/49213  layers=48
+</code></pre>
+<p>从第 1 次打印到第 8 次打印，过去了 <strong>71.264 秒</strong>。新版跑同一题的第 3 次请求，从发出请求到收完 MP4 只用了 42.581 秒。</p>
+<figure class="diagram-figure diagram-figure--wide">
+  <a href="../../assets/lingbot-a3/01-window.png"><img loading="lazy" src="../../assets/lingbot-a3/01-window.png" width="1800" height="932" alt="第一题第 3 次请求：旧版两个日志点之间相隔 71.26 秒，新版整个请求 42.58 秒"></a>
+  <figcaption>第一题第 3 次请求：旧版两个日志点之间相隔 71.26 秒，新版整个请求 42.58 秒。</figcaption>
+</figure>
+<p>我按请求的起止时间，把参与统计的 9 次旧版请求都对了一遍。每次正好 8 条记录，中间 7 个间隔合计平均 <strong>71.19 秒</strong>。这里有调度、通信、同步和打印延迟，不能拿它当 8 步纯 NPU 计算时间。这条线索足以决定先看哪段代码。哪怕把这段以外的工作全部删掉，旧版也赶不上新版。先去读去噪循环。</p>
+<p>这也是我现在最想保留的一条调试习惯。我会给重复执行的工作留一个低成本的边界标记。以后哪怕没有完整时间线，也有机会从一份普通日志里找回线索。</p>
+<h2 id="experts">已经把 token 分成两半，为什么还得搬权重？</h2>
+<p>旧版启动时传了 <code>--enable-layerwise-offload</code>。日志确认两个进程都为 48 层 Transformer 启用了逐层卸载。</p>
+<p>SP2 分走了输入行，但 LingBot 是混合专家模型（MoE）。一行 token 要从 128 个路由专家中选出 8 个。哪怕只给我半段序列，我这半段里的 token 仍可能用到全部 128 个专家。</p>
+<p>先算一笔显存账。按这个模型的维度，每个路由专家有三块矩阵，分别用于两路输入投影和一路输出投影。BF16 每个参数占 2 字节。</p>
+<pre><code class="language-text">48 层 × 128 个专家 × 3 块矩阵 × 2,048 × 768 × 2 字节
+= 54 GiB
+</code></pre>
+<p>一颗逻辑芯片有 64 GiB HBM。如果每芯完整常驻一份路由专家，就只剩约 10 GiB 给注意力、文本编码器、共享专家、VAE、激活和临时缓冲。54 GiB 是<strong>完整复制时的理论需求</strong>，旧版正是靠逐层卸载来缓解容量压力的。</p>
+<p>接下来这部分，我主要是跟着 <a href="https://gitcode.com/weixin_47449709/LingBot-Video-Ascend-A3/tree/a78436682b26ea8e0d5e58913fe35f7bdfcba687/LingBot-Video">weixin_47449709 的 W16 双芯实现</a> 学的。我对照了当时保存的 <code>a784366</code> 快照：我们实测版 <code>src/</code> 下的 11 个 Python 文件里，10 个和它逐字节相同。双芯并行、Triton 内核和 VAE 优化，主要来自这个项目。</p>
+<h3>跟踪第 37 号专家</h3>
+<p>W16 在权重搬到 NPU 之前，先沿专家维度切开。偶数专家给 rank 0，奇数专家给 rank 1。每芯保留 64 个，路由专家权重的理论需求从 54 GiB 降到 <strong>27 GiB</strong>。决定用哪些专家的路由器，两边都保留完整的 128 路。</p>
+<p>光看权重切片很容易漏掉一个细节。<strong>权重重新排了位置，路由器给出的编号也得跟着翻译。</strong> 下面用三行 Python 表达这层映射，编号从 0 算起。</p>
+<pre><code class="language-python">expert = 37
+rank, slot = expert % 2, expert // 2
+wire_id = rank * 64 + slot  # rank 1，本地第 18 号槽，通信编号 82
+</code></pre>
+<figure class="diagram-figure diagram-figure--wide">
+  <a href="../../assets/lingbot-a3/02-expert.png"><img loading="lazy" src="../../assets/lingbot-a3/02-expert.png" width="1800" height="1036" alt="专家 36 和 37 在各自芯片都位于槽 18，映射后的编号分别为 18 和 82"></a>
+  <figcaption>专家 36 和 37 在各自芯片都位于槽 18，映射后的编号分别为 18 和 82。</figcaption>
+</figure>
+<p>这样一来，本来持有某个 token 的芯片不一定持有它选中的专家。两芯怎么凑齐答案？我顺着 <a href="https://gitcode.com/weixin_47449709/LingBot-Video-Ascend-A3/blob/a78436682b26ea8e0d5e58913fe35f7bdfcba687/LingBot-Video/src/dual_die_patches.py#L236">dual_die_patches.py 的 _install_ep</a> 读下来，重点看了三次数据交接。</p>
+<ol>
+<li><strong>交换输入。</strong> 两芯用 AllGather 汇集隐藏状态。传输期间，各自为本地 token 算路由。选出的 8 个专家可以分成 3 个在这边、5 个在那边，没规定各 4 个。</li>
+<li><strong>交换去向。</strong> 在满足无掩码、BF16 等条件的快路径上，把专家编号和路由权重的 BF16 位模式装进一个 32 位整数，一次 AllGather 传完这两项。源码注释里的「1-AG」只指元数据，前面的隐藏状态仍要单独传。</li>
+<li><strong>送回结果。</strong> 每芯把属于自己专家的任务分组，用两次分组矩阵乘和中间的 SwiGLU 完成计算，再按权重恢复到 token 顺序。ReduceScatter 把两芯的贡献相加，同时把各行分还给原来的芯片。共享专家的输出在本地再合并一次。</li>
+</ol>
+<p>这就是专家并行（EP2）的取舍。每个 token 还是要算 8 个专家，两芯还多了几次通信。换来的是专家权重能分开常驻，减少去噪循环中从主机回迁权重的需求。我会优先验证这条收益，但手头没有独立关闭 EP、其他条件不变的测试，不能把省下的 60.92 秒都算给它。</p>
+<h2 id="attention">注意力发了同样多的数据，为什么还值得改？</h2>
+<p>回到日志里的 49,213。这是第一道样例的视频与文本联合序列长度。对齐成两份，每芯需要 24,607 个槽位。为了比较两种算法，我把同一个长度代入两个版本，固定 16 个注意力头，每头 128 维。</p>
+<p>旧版按行分。我算前半段的查询 Q，你算后半段。每个查询都要看到整条序列，所以两芯分别交换 K 和 V。新版在算注意力时，临时改成按头分。我负责第 0 到 7 头，你负责第 8 到 15 头，各自看全部有效行。这个思路与 <a href="https://arxiv.org/abs/2309.14509">DeepSpeed Ulysses</a> 的序列与头维度转换相通，W16 的这条双芯路径直接点对点交换。</p>
+<figure class="diagram-figure diagram-figure--wide">
+  <a href="../../assets/lingbot-a3/03-heads.png"><img loading="lazy" src="../../assets/lingbot-a3/03-heads.png" width="1800" height="1142" alt="注意力布局从各算一半行、全部头，变成各算全部行、一半头，再把结果按行送回"></a>
+  <figcaption>注意力布局从各算一半行、全部头，变成各算全部行、一半头，再把结果按行送回。</figcaption>
+</figure>
+<p>算每层、每芯、单向发出的 BF16 数据，令 L = 24,607。</p>
+<pre><code class="language-text">旧：发 K、V           L × (2,048 + 2,048) × 2 B
+新：发半头 QKV，回传 O  L × (3,072 + 1,024) × 2 B
+</code></pre>
+<p>两个式子都是 <strong>192.24 MiB</strong>。这是该形状下的注意力载荷估算，没算 HCCL 协议、MoE 和其他通信。既然字节数没少，就去看发送时间。</p>
+<p>W16 在加载时把 Q、K、V 的投影权重各切成两半，再把同一个目的芯片的三份拼起来。这样就可以<strong>先算对方在等的那一半</strong>。在这条快路径上，主流发出尚未做归一化与位置编码的 QKV，辅助流算本地的头。收到另一芯的结果后，用对方那段 token 对应的位置表做旋转位置编码（RoPE）。</p>
+<p>这里有个容易写错的细节。如果原来的输出顺序是 <code>[Q 全部 | K 全部 | V 全部]</code>，从中间直接切一刀，第一半会拿到全部 Q 和一部分 K。要交给第一颗芯片的其实是 <code>[Q 前半 | K 前半 | V 前半]</code>。两种写法的形状完全相同，结果却不一样。</p>
+<p>回程也能提前开工。把输出投影矩阵按输入通道切开，就可以先做本地一半，等另一半到了再合并。下面写的是数学关系，真实代码还融合了后续的残差和归一化。</p>
+<pre><code class="language-python"># PyTorch 约定 W 的形状是 [输出维度, 输入维度]
+local = F.linear(heads_0_7, W[:, :1024])
+peer  = F.linear(heads_8_15, W[:, 1024:], bias)
+y = local + peer  # bias 只加一次
+</code></pre>
+<p>回头再看代码里的 <code>wait()</code>，我会先找另一条计算流上已经排了哪些工作。通信能和计算重叠多少，要用设备时间线验证。看到异步 API 还不能下结论。</p>
+<h2 id="padding">能在笔记本上复现的一个小坑</h2>
+<p>49,213 是奇数，两份 24,607 多出了一行。为了通信方便，给末尾补零。算注意力时，保留零行有没有关系？</p>
+<p>假设只有一个查询，两个有效位置的分数都是 0，V 分别是 2 和 4。softmax 让它们各占一半，输出是 3。再补一个全零的 K 和 V，第三个分数也是 0。现在三项各占三分之一，输出变成了 <strong>2</strong>。零值没有增加分子，却增加了分母。</p>
+<p>W16 对这条路径的处理是按真实长度切出 <code>q[:seq]</code>、<code>k[:seq]</code>、<code>v[:seq]</code>，再调用注意力算子。通信缓冲区可以补齐，计算必须知道哪些行有效。</p>
+<p>我写了一个 4 头的小实验。把配套的 <a href="../../assets/lingbot-a3/lab.py" download="lab.py"><code>lab.py</code></a> 和 <a href="../../assets/lingbot-a3/timings.csv" download="timings.csv"><code>timings.csv</code></a> 放在一起，运行 <code>python lab.py</code>，只需要 Python 3.9 或更高版本的标准库。下面是按头拆分后与原始实现的最大绝对误差。</p>
+<div class="ve-table-scroll" tabindex="0">
+<table class="calc-table">
+<thead>
+<tr>
+<th>输入行数</th>
+<th style="text-align: right;">去掉补位</th>
+<th style="text-align: right;">错把补位当有效行</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5</td>
+<td style="text-align: right;">2.78 × 10⁻¹⁷</td>
+<td style="text-align: right;">0.0613</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">1.11 × 10⁻¹⁶</td>
+<td style="text-align: right;">1.11 × 10⁻¹⁶</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>如果只拿偶数行做单元测试，错误实现也会通过。这个实验验证的是数据布局和数学关系，不模拟 NPU 上的 BF16 误差。</p>
+<h2 id="dmd">从预测到 MP4，我们还改了什么</h2>
+<p><a href="https://gitcode.com/weixin_47449709/LingBot-Video-Ascend-A3/blob/a78436682b26ea8e0d5e58913fe35f7bdfcba687/LingBot-Video/src/dual_die_worker.py#L69">W16 的双芯工作进程</a> 用的是 FlowUniPC。我们用 <a href="https://huggingface.co/robbyant/lingbot-video-moe-dmd-30b-a3b">LingBot 的 DMD 权重</a>，沿用了第一版已经接入的<a href="https://github.com/Robbyant/lingbot-video">模型作者的采样器</a>。要把它搬到双芯实现上，要先想清楚两颗芯片如何保证下一步拿到同一份输入。</p>
+<p>做法是只让 rank 0 持有并推进这次请求的随机数生成器。初始化时，让 CPU 准备初始噪声，NPU 编码文本。进入 8 步循环后，在当前 shift 配置下，前 7 步提前准备本步需要的噪声，最后一步用 Euler 更新。两个芯片共同算预测，rank 0 用 FP32 更新 latent，再广播给另一颗芯片。这样两边无需靠“恰好消耗同样多的随机数”维持一致。</p>
+<p>之后沿用 W16 的双芯 VAE。上下各解码半幅，卷积时交换接缝附近的行。适合的时间块做全局空间注意力时，再切换为每芯处理部分时间、完整画面。像素在设备上转为 YUV420p，分块回传，CPU 在后台编码。</p>
+<p>这里要特别留意日志里的 <code>mp4_tail_s</code>。9 次计入统计的请求里，VAE 解码平均 4.819 秒，MP4 收尾平均只有 16.4 毫秒。收尾只算解码结束后还没完成的部分。两项合计 4.835 秒，剩下约 38.14 秒包含文本、准备、去噪、同步和 HTTP。我们没有为这批性能请求开启逐步同步，所以也不能直接把 38.14 秒标成 DiT 耗时。</p>
+<h2 id="measurements">复测时，我会先做哪一组实验</h2>
+<p>把三道样例分开看，节省的时间都在一分钟左右。</p>
+<div class="ve-table-scroll" tabindex="0">
+<table class="calc-table">
+<thead>
+<tr>
+<th><a href="https://github.com/Robbyant/lingbot-video/tree/dd5c231e793406c6a8893e9e4307008a9c2adfe4/assets/cases/t2v">上游公开样例</a></th>
+<th style="text-align: right;">旧版 SP2</th>
+<th style="text-align: right;">W16 派生 DMD 版</th>
+<th style="text-align: right;">节省</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>example_1</td>
+<td style="text-align: right;">103.784 s</td>
+<td style="text-align: right;">42.583 s</td>
+<td style="text-align: right;">61.200 s</td>
+</tr>
+<tr>
+<td>example_2</td>
+<td style="text-align: right;">103.151 s</td>
+<td style="text-align: right;">42.624 s</td>
+<td style="text-align: right;">60.526 s</td>
+</tr>
+<tr>
+<td>example_3</td>
+<td style="text-align: right;">104.746 s</td>
+<td style="text-align: right;">43.723 s</td>
+<td style="text-align: right;">61.022 s</td>
+</tr>
+<tr>
+<td><strong>平均</strong></td>
+<td style="text-align: right;"><strong>103.893 s</strong></td>
+<td style="text-align: right;"><strong>42.977 s</strong></td>
+<td style="text-align: right;"><strong>60.916 s</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>两版都在昇腾 A3 上用一张物理卡的两个逻辑设备，旧版卡数由设备记录人工核对，前后不是同一张物理卡。镜像均为 <code>quay.io/ascend/vllm-omni:v0.34.0-a3</code>，摘要相同。模型为 <code>lingbot-video-moe-dmd-30b-a3b</code>。固定 BF16 Transformer、832 × 480、121 帧、24 fps、8 步、CFG 1、shift 3、seed 2。每题连续发 5 次请求，取第 3 至第 5 次，再对三题等权平均。从客户端发送 HTTP 请求计到收完 MP4，不含启动、写盘和解码校验。差值用未舍入的原始数据计算。</p>
+<p>新版另做了本地 VBench-1.0-mini 评测，终端记录的 <code>vbench_total</code> 为 0.788221。缺少旧版同口径的质量对照。相同输入下两版的 MP4 哈希也不同。我能报告的是端到端耗时下降 <strong>58.63%</strong>，没有证据宣称两版生成质量完全一致。</p>
+<p>如果再给我一张 A3，我会先验证一处小改动。保持双芯、权重和输入不变，只把 <code>LINGBOT_W16_RAW_P2P_QKV</code> 从 1 改成 0，把 Q/K 的归一化和位置编码移回发送前。按 <strong>开 → 关 → 开</strong> 跑三轮，检查每轮确实走到对应分支，再比较同一道题的延迟和输出。如果关掉后的差距比前后两轮基线的波动还小，就先不把它记成收益。</p>
+<p>做诊断时另起一轮。我们保存的实测版 <code>start.sh</code> 会把 <code>LINGBOT_PROFILE_STEPS</code> 和 <code>LINGBOT_PROFILE_FINE</code> 强制置零。在命令行前面写 <code>=1</code> 仍然采不到数据。需要在独立副本里改启动配置，更新运行清单，并确认响应里有 8 个步骤的计时。比较端到端延迟时再关掉探针。</p>
+<p>最后，还有一项我会提前到第一天做。用一次最小请求走完目标平台的启动、健康检查、运行时核验和视频返回。当时我们的服务用到了 vLLM-Omni 的模型组件，自己启动了 HTTP 进程。平台能访问 <code>/health</code> 和 <code>/v1/models</code>，仍然无法识别启动链。后来我们改了原生 CLI 入口，但没有拿到它通过平台核验的结果。表里的 42.98 秒属于之前那份本地实测代码。</p>
+<p>现在回看，最有用的记录反倒是那两行原本用来确认“第二颗芯片有没有干活”的日志。它们让我在没有完整 profiler 的时候，依然能决定下一步该读哪一段代码。下次做优化，我会在写第一个并行补丁之前，先把这些观测点留好。</p>
+
+<section class="references-section" aria-label="实验下载与参考资料">
+  <h2 id="resources">实验下载与参考资料</h2>
+  <p>下载 <a href="../../assets/lingbot-a3/lab.py" download="lab.py">lab.py</a> 和 <a href="../../assets/lingbot-a3/timings.csv" download="timings.csv">timings.csv</a>，放在同一目录后执行 <code>python lab.py</code>。脚本会复算耗时，并用小矩阵验证注意力分头和补位处理，无需昇腾设备。</p>
+  <ol class="reference-list">
+    <li><a href="https://gitcode.com/weixin_47449709/LingBot-Video-Ascend-A3/tree/a78436682b26ea8e0d5e58913fe35f7bdfcba687/LingBot-Video">weixin_47449709 的 W16 双芯代码</a><span>对照版本 a784366，重点看专家分片、注意力和 VAE。</span></li>
+    <li><a href="https://github.com/Robbyant/lingbot-video">LingBot-Video 上游实现</a><span>模型、采样器与测试样例。</span></li>
+    <li><a href="vllm-ascend-01-sequence-parallel.html#collectives">站内延伸阅读 · SP 到底切了什么</a><span>用四个 token 区分 AllGather 和 ReduceScatter。</span></li>
+  </ol>
+</section>
+      </section>
+      <section class="comments-section" id="comments" aria-label="Discussion">
+<div class="comments-header">
+<h2>Discussion</h2>
+</div>
+<div id="utterances-container" class="utterances-container">
+</div>
+<noscript>请启用 JavaScript 后查看评论区。</noscript>
+</section>
+    </article>
+  </div>
+</main>
+  <script src="../../app.js?v=50">
+</script>
+  <script defer src="../../assets/vllm-ascend/reader.js?v=1"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous">
+</script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous" onload="renderMathInElement(document.body,{delimiters:[{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]});">
+</script>
+</body>
+</html>

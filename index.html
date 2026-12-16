@@ -120,6 +120,15 @@
       </aside>
     <section id="blog" class="section">
       <div class="post-list" id="post-list">
+        <article class="post-card" data-category="inference" data-keywords="vllm-ascend parallelism attention" data-date="2026-12-16" data-title="从 103.89 秒到 42.98 秒：在昇腾 A3 上拆解 LingBot-Video 双芯推理">
+          <a href="posts/inference/lingbot-video-ascend-a3.html" class="post-card-link">
+            <div class="post-meta-row"><span class="post-tag">Inference · 昇腾推理实践</span></div>
+            <h3 class="post-title">从 103.89 秒到 42.98 秒：在昇腾 A3 上拆解 LingBot-Video 双芯推理</h3>
+            <p class="post-excerpt">两版都用一张昇腾 A3、两颗芯片、8 步去噪。把专家权重分给两颗芯片，再把注意力从按行切换到按头计算，时间省在了哪里？</p>
+            <p class="post-card-stats">2026年12月16日 · 13 分钟 · 3735 字 · MOFANG</p>
+          </a>
+          <div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="vllm-ascend" type="button">vLLM × Ascend</button><button class="post-keyword-chip" data-keyword="parallelism" type="button">并行与通信</button><button class="post-keyword-chip" data-keyword="attention" type="button">Attention 加速</button></div>
+        </article>
         <article class="post-card" data-category="inference" data-keywords="quantization attention vllm-ascend inference-systems" data-date="2026-12-15" data-title="OSCAR 原理拆解：为什么先旋转再量化，能保住 INT4 KV Cache 的精度">
           <a href="posts/inference/oscar-kv-cache-rotation-quantization.html" class="post-card-link">
             <div class="post-meta-row"><span class="post-tag">Inference · 模型量化</span></div>
@@ -231,7 +240,7 @@
             <div class="post-meta-row"><span class="post-tag">Inference · 专栏入口</span></div>
             <h3 class="post-title">推理引擎解剖室：vLLM × Ascend</h3>
             <p class="post-excerpt">SP 为什么切完又收齐 token？PCP、DCP 怎样分配计算与缓存？从双卡 SP 文章开始，接着看专家路由、KV 传输、投机解码、调度，以及 NetLoader 和 RFork。</p>
-            <p class="post-card-stats">2026年11月11日 · 4 分钟 · 1130 字 · MOFANG</p>
+            <p class="post-card-stats">2026年11月11日 · 4 分钟 · 1193 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="vllm-ascend" type="button">vLLM × Ascend</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button></div>
         </article>
