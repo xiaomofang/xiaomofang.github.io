@@ -268,8 +268,21 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
 </tbody>
 </table></div>
 
-<p>这也解释了几个常见的疑惑：</p>
+<h3>为什么这三步连乘后，数学上仍然严格等价？</h3>
+<p>把通道对齐、换位置顺序、再块内加减混合，看起来改得面目全非，凭什么不会算错？核心合法性只有一条：<strong>这三个矩阵各自都是正交矩阵，而正交矩阵的乘积依然是正交矩阵。</strong></p>
 <ul>
+<li>\(R_{\text{cov}}\)：实对称协方差矩阵的特征向量正交归一，满足 \(R_{\text{cov}}^T R_{\text{cov}} = I\)；</li>
+<li>\(P\)：置换矩阵只是把坐标轴重新编号换顺序，向量长度与夹角一丁点没变，满足 \(P^T P = I\)；</li>
+<li>\(H_{\text{block}}\)：分块 Hadamard 矩阵每块内部正交归一，同样满足 \(H_{\text{block}}^T H_{\text{block}} = I\)。</li>
+</ul>
+<div class="math-block">\[
+R^T R = (R_{\text{cov}} P H_{\text{block}})^T (R_{\text{cov}} P H_{\text{block}}) = H_{\text{block}}^T P^T (R_{\text{cov}}^T R_{\text{cov}}) P H_{\text{block}} = I.
+\]</div>
+<p>因为整体 \(R\) 满足 \(R R^T = I\)，只要把同一个 \(R\) 同步吸收进 Q 侧权重与 V 侧权重（下一节会画出），在无量化误差的理想情况下，点积得分和输出值在数学上 <strong>100% 严格等价</strong>。</p>
+
+<p>这也顺带解答了另外几个常见疑问：</p>
+<ul>
+<li><strong>推理时旋转矩阵 \(R\) 会随实际输入动态变化吗？</strong> <strong>不会，推理时 \(R\) 完全固定不变。</strong> 名称里的 <em>Offline</em> 正是指它只在离线阶段用校准集算好存成 <code>.pt</code>；服务启动加载权重时就已把 \(R\) 永久融进模型投影权重，并释放原投影层。如果推理时按当前输入现改 \(R\)，新 token 和历史 KV Cache 里的旧 token 就会处在两套不同坐标系里，内积直接算错，Prefix Caching 也会失效。在线阶段唯一随输入动态变化的是每组量化时的步长 <code>scale = max(|x|)/7</code>。</li>
 <li><strong>需要“训练”吗？</strong> 不需要反向传播，也不改模型原有的神经网络权重；只需用少量样本跑一次前向统计协方差，做线性代数特征分解即可离线导出 <code>.pt</code> 矩阵，推理时只加载不重算。</li>
 <li><strong>和输入数据分布有关吗？</strong> 有关。\(R_{\text{cov}}\) 统计的就是这一层数据的典型协方差分布，所以叫做 <em>Covariance-Aware</em>（相比之下，QuaRot 等纯 Hadamard 旋转不看数据分布，混得不一定均匀）。常规混合语料校准的 \(R\) 通用性很强；只有在极度垂直偏科的业务语料上才需要重跑校准。</li>
 <li><strong>和目标量化位数有关吗？</strong> 摊平数值分布的思路对 INT2 和 INT4 都通用，但敏感度截然不同：原论文主攻极端的 <strong>INT2</strong>（每组只有 4 档），不仅要协方差加权，还配了非均匀的 Lloyd-Max 码本；而在工程落地的 <strong>分组 INT4</strong>（每组 15 档）下，余量宽裕得多，省略 Lloyd-Max 直接配合对称均匀量化就能保住精度。</li>
