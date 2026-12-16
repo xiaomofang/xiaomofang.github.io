@@ -440,7 +440,7 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
   var v0=applyRcovT(S), v1=S.slice(), v2=applyP(v1), v3=applyH4(v2);
   var stages=[v0,v1,v2,v3];
   var notes=[
-    '原始输入：大尖峰与大量小数挤在同一组内。第 1 组尺子被高柱撑开，标红的矮柱四舍五入后直接归零。',
+    '原始输入：大尖峰与大量小数挤在同一组内。第 1 组尺子被高柱撑开，虚框标 ×0 的矮柱四舍五入后直接归零。',
     '第一步 Rcov（协方差对齐）：把高能量通道排到前面并拆散相关性，但大值此刻全部扎堆在第 1 组。',
     '第二步 P（比特反转发牌）：将排好序的通道交错分进 4 个组。每组都有 1 个大值配 3 个小值，不再扎堆。',
     '第三步 H_block（块内加减摊平）：组内 4 通道无损混合，柱高瞬间齐平，虚线量程大幅收紧，几乎没有通道被抹零。'
@@ -469,7 +469,7 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
     }
     var vec=stages[cur], res=quantGroups(vec);
     document.getElementById('oscar-lab-desc').textContent=notes[cur];
-    var maxY=12.0, topY=26, botY=190, H=botY-topY;
+    var maxY=12.5, topY=34, botY=190, H=botY-topY;
     function toY(val){ return botY-(Math.min(Math.abs(val),maxY)/maxY)*H; }
     var svg='<line x1="36" y1="'+botY+'" x2="762" y2="'+botY+'" style="stroke:var(--border);stroke-width:1"/>';
     [0,4,8,12].forEach(function(tick){
@@ -483,18 +483,19 @@ s = \frac{\max(|x_{\text{group}}|)}{7}, \qquad q = \operatorname{clip}\left(\ope
       svg+='<rect x="'+gx+'" y="'+topY+'" width="'+groupW+'" height="'+H+'" rx="6" style="fill:'+color+';opacity:0.07"/>';
       svg+='<text x="'+(gx+groupW/2)+'" y="'+(botY+20)+'" text-anchor="middle" style="fill:var(--text-soft);font-size:12px">第 '+(g+1)+' 组</text>';
       svg+='<line x1="'+(gx+4)+'" y1="'+ly+'" x2="'+(gx+groupW-4)+'" y2="'+ly+'" style="stroke:'+color+';stroke-width:1.6;stroke-dasharray:5 3"/>';
-      svg+='<text x="'+(gx+groupW-6)+'" y="'+Math.max(ly-5,topY+13)+'" text-anchor="end" style="fill:'+color+';font-size:12px;font-family:ui-monospace,monospace">s='+res.scales[g].toFixed(2)+'</text>';
+      svg+='<text x="'+(gx+groupW-6)+'" y="'+(ly-6)+'" text-anchor="end" style="fill:'+color+';font-size:12px;font-family:ui-monospace,monospace">s='+res.scales[g].toFixed(2)+'</text>';
       for(var k=0;k<4;k++){
         var idx=g*4+k, val=Math.abs(vec[idx]), q=res.qvals[idx], killed=(q===0);
         var bx=gx+16+k*36, bw=24, by=toY(val), bh=Math.max(botY-by,2);
-        var barColor=killed ? 'var(--hue-orange)' : color;
-        svg+='<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="3" style="fill:'+barColor+';opacity:'+(killed?'0.95':'0.82')+'"/>';
         if(killed){
-          svg+='<text x="'+(bx+bw/2)+'" y="'+Math.min(by-4,botY-7)+'" text-anchor="middle" style="fill:var(--hue-orange);font-size:12px;font-weight:700">0</text>';
+          svg+='<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="3" style="fill:'+color+';fill-opacity:0.2;stroke:'+color+';stroke-width:1.4;stroke-dasharray:3 2"/>';
+          svg+='<text x="'+(bx+bw/2)+'" y="'+Math.min(by-5,botY-8)+'" text-anchor="middle" style="fill:var(--text-soft);font-size:11px;font-weight:700;font-family:ui-monospace,monospace">×0</text>';
+        } else {
+          svg+='<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="3" style="fill:'+color+';opacity:0.85"/>';
         }
       }
     }
-    svg+='<text x="46" y="15" style="fill:var(--text-soft);font-size:12px">柱高 = |通道值|   虚线 = 组内最大刻度 (7×s)   橙柱标 0 = 量化后被归零</text>';
+    svg+='<text x="46" y="15" style="fill:var(--text-soft);font-size:12px">柱高 = |通道值|   虚线 = 组内最大刻度 (7×s)   虚框标 ×0 = 量化后被归零</text>';
     document.getElementById('oscar-lab-svg').innerHTML=svg;
     document.getElementById('oscar-lab-scales').textContent=res.scales.map(function(s){return s.toFixed(2);}).join(' / ');
     var zEl=document.getElementById('oscar-lab-zeros');
