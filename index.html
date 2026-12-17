@@ -129,12 +129,12 @@
           </a>
           <div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="vllm-ascend" type="button">vLLM × Ascend</button><button class="post-keyword-chip" data-keyword="parallelism" type="button">并行与通信</button><button class="post-keyword-chip" data-keyword="attention" type="button">Attention 加速</button></div>
         </article>
-        <article class="post-card" data-category="inference" data-keywords="quantization attention vllm-ascend inference-systems" data-date="2026-12-15" data-title="OSCAR 原理拆解：为什么先旋转再量化，能保住 INT4 KV Cache 的精度">
+        <article class="post-card" data-category="inference" data-keywords="quantization attention vllm-ascend inference-systems" data-date="2026-12-15" data-title="OSCAR 原理拆解：从注意力误差到 MLA INT4 KV Cache">
           <a href="posts/inference/oscar-kv-cache-rotation-quantization.html" class="post-card-link">
             <div class="post-meta-row"><span class="post-tag">Inference · 模型量化</span></div>
-            <h3 class="post-title">OSCAR 原理拆解：为什么先旋转再量化，能保住 INT4 KV Cache 的精度</h3>
-            <p class="post-excerpt">从 15 格尺子的离群值困境出发，图解 OSCAR 的离线协方差旋转、重排与分块 Hadamard 变换，以及 Q/K/V 矩阵吸收方向和 vLLM-Ascend 工程落地。</p>
-            <p class="post-card-stats">2026年12月15日 · 13 分钟 · 3860 字 · MOFANG</p>
+            <h3 class="post-title">OSCAR 原理拆解：从注意力误差到 MLA INT4 KV Cache</h3>
+            <p class="post-excerpt">用交互例子理解旋转如何改变舍入误差，对照 OSCAR 论文的 INT2 方法和 Ascend 的 INT4 实现，再手算 MLA 缓存写读与逐 token 解码。</p>
+            <p class="post-card-stats">2026年12月15日 · 19 分钟 · 5441 字 · MOFANG</p>
           </a>
           <div class="post-card-keywords"><button class="post-keyword-chip" data-keyword="quantization" type="button">模型量化</button><button class="post-keyword-chip" data-keyword="attention" type="button">Attention 加速</button><button class="post-keyword-chip" data-keyword="vllm-ascend" type="button">vLLM × Ascend</button><button class="post-keyword-chip" data-keyword="inference-systems" type="button">推理框架</button></div>
         </article>
